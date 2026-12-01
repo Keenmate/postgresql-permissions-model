@@ -1,3 +1,5 @@
 .idea
-.claude
+# Claude Code: commands/, skills/ and settings.json are shared; personal settings stay local
+.claude/settings.local.json
+.claude/*.local.*
 __pycache__
