@@ -1,66 +1,53 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- Every read answers "who is in T" the same way.
 -- ============================================================================
-do $$
-declare
-    __t     int    := (select val from _d03 where key = 't');
-    __admin bigint := (select val from _d03 where key = 'admin');
-begin
-    raise notice '';
-    raise notice '--- 001: one membership rule for every read ---';
+select pg_temp.expect_eq(
+    array(select s.__username from auth.search_users(pg_temp.ctx_bigint('admin'), 'd03', null, 1, 1000, pg_temp.ctx_int('t')) s
+          where s.__username like 'd03\_%' order by 1)
+    , '{d03_admin,d03_direct,d03_member,d03_owner,d03_res,d03_role}'::text[], 'search_users lists exactly the members of T');
+select pg_temp.expect_eq(
+    array(select s.__username from auth.get_tenant_users('d03', pg_temp.ctx_bigint('admin'), 'd03', pg_temp.ctx_int('t')) s
+          where s.__username like 'd03\_%' order by 1)
+    , '{d03_admin,d03_direct,d03_member,d03_owner,d03_res,d03_role}'::text[], 'get_tenant_users lists exactly the members of T');
+select pg_temp.expect_eq(
+    array(select ui.username from auth.get_tenant_members('d03', pg_temp.ctx_bigint('admin'), 'd03', pg_temp.ctx_int('t')) s
+                                      inner join auth.user_info ui on ui.user_id = s.__user_id
+          where ui.username like 'd03\_%' order by 1)
+    , '{d03_admin,d03_direct,d03_member,d03_owner,d03_res,d03_role}'::text[], 'get_tenant_members lists exactly the members of T');
+select pg_temp.expect_eq(
+    array(select ui.username from auth.notify_tenant_users n
+                                      inner join auth.user_info ui on ui.user_id = n.user_id
+          where n.tenant_id = pg_temp.ctx_int('t') and ui.username like 'd03\_%' order by 1)
+    , '{d03_admin,d03_direct,d03_member,d03_owner,d03_res,d03_role}'::text[], 'notify_tenant_users lists exactly the members of T');
 
-    perform pg_temp.d03_check('search_users',
-        array(select s.__username from auth.search_users(__admin, 'd03', null, 1, 1000, __t) s));
-    perform pg_temp.d03_check('get_tenant_users',
-        array(select s.__username from auth.get_tenant_users('d03', __admin, 'd03', __t) s));
-    perform pg_temp.d03_check('get_tenant_members',
-        array(select ui.username from auth.get_tenant_members('d03', __admin, 'd03', __t) s
-              inner join auth.user_info ui on ui.user_id = s.__user_id));
-    perform pg_temp.d03_check('notify_tenant_users',
-        array(select ui.username from auth.notify_tenant_users n
-              inner join auth.user_info ui on ui.user_id = n.user_id
-              where n.tenant_id = __t));
+select pg_temp.expect_eq(
+    (select s.__user_groups from auth.get_tenant_users('d03', pg_temp.ctx_bigint('admin'), 'd03', pg_temp.ctx_int('t')) s
+     where s.__username = 'd03_direct')
+    , '{}'::text[], 'get_tenant_users shows a member without groups with an empty group list');
 
-    if (select s.__user_groups from auth.get_tenant_users('d03', __admin, 'd03', __t) s
-        where s.__username = 'd03_direct') = '{}'::text[] then
-        raise notice 'PASS: get_tenant_users shows a member without groups with an empty group list';
-    else
-        raise notice 'FAIL: get_tenant_users group list of d03_direct is not empty';
-    end if;
+select pg_temp.expect_true(to_regclass('auth.tenant_user') is null, 'auth.tenant_user is gone');
 
-    if to_regclass('auth.tenant_user') is null then
-        raise notice 'PASS: auth.tenant_user is gone';
-    else
-        raise notice 'FAIL: auth.tenant_user still exists';
-    end if;
-end $$;
-
+-- ============================================================================
 -- Every user sees the tenants they belong to (self-call needs no permission).
-do $$
-declare
-    __t    int := (select val from _d03 where key = 't');
-    __u    int := (select val from _d03 where key = 'u');
-    __r    record;
-    __got  int[];
-    __exp  int[];
-begin
-    for __r in select key, val from _d03
-               where key in ('admin', 'member', 'direct', 'owner', 'res', 'role', 'denied', 'inactive', 'outsider', 'picker')
-               order by key
-    loop
-        __got := array(select a.__tenant_id from auth.get_user_available_tenants(__r.val, 'd03', __r.val) a
-                       where a.__tenant_id in (__t, __u) order by 1);
-        __exp := case
-                     when __r.key = 'outsider' then array[__u]
-                     when __r.key in ('denied', 'inactive', 'picker') then '{}'::int[]
-                     else array[__t]
-                 end;
-        if __got = __exp then
-            raise notice 'PASS: available tenants of d03_% = %', __r.key, __exp;
-        else
-            raise notice 'FAIL: available tenants of d03_% - expected %, got %', __r.key, __exp, __got;
-        end if;
-    end loop;
-end $$;
+-- ============================================================================
+-- T and U among the tenants available to the user stored under _key, in order
+create or replace function pg_temp.d03_available(_key text) returns int[]
+    language sql
+as
+$$
+select array(select a.__tenant_id
+             from auth.get_user_available_tenants(pg_temp.ctx_bigint(_key), 'd03', pg_temp.ctx_bigint(_key)) a
+             where a.__tenant_id in (pg_temp.ctx_int('t'), pg_temp.ctx_int('u'))
+             order by 1);
+$$;
+
+select pg_temp.expect_eq(pg_temp.d03_available('admin'), array[pg_temp.ctx_int('t')], 'available tenants of d03_admin = T');
+select pg_temp.expect_eq(pg_temp.d03_available('denied'), '{}'::int[], 'available tenants of d03_denied = none');
+select pg_temp.expect_eq(pg_temp.d03_available('direct'), array[pg_temp.ctx_int('t')], 'available tenants of d03_direct = T');
+select pg_temp.expect_eq(pg_temp.d03_available('inactive'), '{}'::int[], 'available tenants of d03_inactive = none');
+select pg_temp.expect_eq(pg_temp.d03_available('member'), array[pg_temp.ctx_int('t')], 'available tenants of d03_member = T');
+select pg_temp.expect_eq(pg_temp.d03_available('outsider'), array[pg_temp.ctx_int('u')], 'available tenants of d03_outsider = U');
+select pg_temp.expect_eq(pg_temp.d03_available('owner'), array[pg_temp.ctx_int('t')], 'available tenants of d03_owner = T');
+select pg_temp.expect_eq(pg_temp.d03_available('picker'), '{}'::int[], 'available tenants of d03_picker = none');
+select pg_temp.expect_eq(pg_temp.d03_available('res'), array[pg_temp.ctx_int('t')], 'available tenants of d03_res = T');
+select pg_temp.expect_eq(pg_temp.d03_available('role'), array[pg_temp.ctx_int('t')], 'available tenants of d03_role = T');

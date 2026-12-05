@@ -3,53 +3,37 @@
 -- ============================================================================
 do $$
 declare
-    __t1_uuid uuid;
-    __uuid    uuid;
+    __uuid uuid;
 begin
-    raise notice 'TEST 2: delete/restore/purge guards';
+    perform pg_temp.ctx_set('t1_uuid', (select uuid from auth.tenant where tenant_id = 1));
 
-    -- (a) system tenant 1 cannot be soft-deleted
-    select uuid from auth.tenant where tenant_id = 1 into __t1_uuid;
-    begin
-        perform auth.delete_tenant('sd_test', 1, 'c', __t1_uuid);
-        raise exception '  FAIL: soft-deleting tenant 1 was allowed';
-    exception when sqlstate '34007' then
-        raise notice '  PASS: tenant 1 protected (34007)';
-    end;
-
-    -- (b) is_removable = false is protected
     select ct.__uuid from auth.create_tenant('sd_test', 1, 'c', 'SD NonRemovable', 'sd_norem', _is_removable := false) ct into __uuid;
-    begin
-        perform auth.delete_tenant('sd_test', 1, 'c', __uuid);
-        raise exception '  FAIL: soft-deleting non-removable tenant was allowed';
-    exception when sqlstate '34007' then
-        raise notice '  PASS: non-removable tenant protected (34007)';
-    end;
+    perform pg_temp.ctx_set('norem_uuid', __uuid);
 
-    -- (c) double soft-delete is rejected
     select ct.__uuid from auth.create_tenant('sd_test', 1, 'c', 'SD Double', 'sd_double') ct into __uuid;
     perform auth.delete_tenant('sd_test', 1, 'c', __uuid);
-    begin
-        perform auth.delete_tenant('sd_test', 1, 'c', __uuid);
-        raise exception '  FAIL: double soft-delete was allowed';
-    exception when sqlstate '34005' then
-        raise notice '  PASS: already-deleted rejected (34005)';
-    end;
+    perform pg_temp.ctx_set('double_uuid', __uuid);
 
-    -- (d) restoring a live (not-deleted) tenant is rejected
     select ct.__uuid from auth.create_tenant('sd_test', 1, 'c', 'SD Live', 'sd_live') ct into __uuid;
-    begin
-        perform auth.restore_tenant('sd_test', 1, 'c', __uuid);
-        raise exception '  FAIL: restoring a live tenant was allowed';
-    exception when sqlstate '34006' then
-        raise notice '  PASS: restore requires a soft-deleted tenant (34006)';
-    end;
-
-    -- (e) purge requires soft-delete first
-    begin
-        perform auth.purge_tenant('sd_test', 1, 'c', __uuid);
-        raise exception '  FAIL: purging a live tenant was allowed';
-    exception when sqlstate '34006' then
-        raise notice '  PASS: purge requires soft-delete first (34006)';
-    end;
+    perform pg_temp.ctx_set('live_uuid', __uuid);
 end $$;
+
+-- (a) system tenant 1 cannot be soft-deleted
+select pg_temp.expect_raises('select auth.delete_tenant(''sd_test'', 1, ''c'', ''{t1_uuid}'')'
+    , '34007', 'tenant 1 protected');
+
+-- (b) is_removable = false is protected
+select pg_temp.expect_raises('select auth.delete_tenant(''sd_test'', 1, ''c'', ''{norem_uuid}'')'
+    , '34007', 'non-removable tenant protected');
+
+-- (c) double soft-delete is rejected
+select pg_temp.expect_raises('select auth.delete_tenant(''sd_test'', 1, ''c'', ''{double_uuid}'')'
+    , '34005', 'already-deleted rejected');
+
+-- (d) restoring a live (not-deleted) tenant is rejected
+select pg_temp.expect_raises('select auth.restore_tenant(''sd_test'', 1, ''c'', ''{live_uuid}'')'
+    , '34006', 'restore requires a soft-deleted tenant');
+
+-- (e) purge requires soft-delete first
+select pg_temp.expect_raises('select auth.purge_tenant(''sd_test'', 1, ''c'', ''{live_uuid}'')'
+    , '34006', 'purge requires soft-delete first');

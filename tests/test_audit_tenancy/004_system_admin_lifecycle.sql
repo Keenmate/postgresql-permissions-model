@@ -1,36 +1,23 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 4: a tenant-1 admin (not user 1) still runs the full lifecycle:
---         restore B, delete + purge C, create a tenant, set is_removable/code
+-- A tenant-1 admin (not user 1) still runs the full lifecycle:
+-- restore B, delete + purge C, create a tenant
 -- ============================================================================
 do $$
 declare
-    __b_id        int    := (select val::int from _a05 where key = 'b_id');
-    __b_uuid      uuid   := (select val::uuid from _a05 where key = 'b_uuid');
-    __c_id        int    := (select val::int from _a05 where key = 'c_id');
-    __c_uuid      uuid   := (select val::uuid from _a05 where key = 'c_uuid');
-    __sysadmin_id bigint := (select val::bigint from _a05 where key = 'sysadmin_id');
-    __new_id      int;
+    __sysadmin bigint := pg_temp.ctx_bigint('sysadmin');
+    __c_uuid   uuid   := pg_temp.ctx_get('c_uuid')::uuid;
+    __d_id     int;
 begin
-    raise notice 'TEST 4: tenant-1 admin lifecycle';
+    perform auth.restore_tenant('audit05', __sysadmin, 'audit05-t4', pg_temp.ctx_get('b_uuid')::uuid, 1);
+    perform auth.delete_tenant('audit05', __sysadmin, 'audit05-t4', __c_uuid, 1);
+    perform auth.purge_tenant('audit05', __sysadmin, 'audit05-t4', __c_uuid, 1);
+    select t.__tenant_id from auth.create_tenant('audit05', __sysadmin, 'audit05-t4', 'Audit05 Tenant D', 'audit05_d') t
+    into __d_id;
 
-    perform auth.restore_tenant('audit05', __sysadmin_id, 'audit05-t4', __b_uuid, 1);
-    if not exists(select from auth.tenant where tenant_id = __b_id and deleted_at is null) then
-        raise exception '  FAIL: B not restored';
-    end if;
-
-    perform auth.delete_tenant('audit05', __sysadmin_id, 'audit05-t4', __c_uuid, 1);
-    perform auth.purge_tenant('audit05', __sysadmin_id, 'audit05-t4', __c_uuid, 1);
-    if exists(select from auth.tenant where tenant_id = __c_id) then
-        raise exception '  FAIL: C not purged';
-    end if;
-
-    select t.__tenant_id from auth.create_tenant('audit05', __sysadmin_id, 'audit05-t4', 'Audit05 Tenant D', 'audit05_d') t
-    into __new_id;
-    if __new_id is null then
-        raise exception '  FAIL: create_tenant returned no tenant';
-    end if;
-
-    raise notice '  PASS: restore B, delete+purge C, create D (%)', __new_id;
+    perform pg_temp.expect_eq(jsonb_build_object(
+            'b_live', (select deleted_at is null from auth.tenant where tenant_id = pg_temp.ctx_int('b_id')),
+            'c_exists', exists(select from auth.tenant where tenant_id = pg_temp.ctx_int('c_id')),
+            'd_created', __d_id is not null)
+        , '{"b_live": true, "c_exists": false, "d_created": true}'::jsonb
+        , 'restore B, delete+purge C, create D');
 end $$;

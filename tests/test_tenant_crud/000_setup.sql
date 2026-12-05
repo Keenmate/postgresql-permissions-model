@@ -1,43 +1,24 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
--- Test framework helpers
-DO $$
-BEGIN
-    RAISE NOTICE '';
-    RAISE NOTICE '=================================================================';
-    RAISE NOTICE 'Tenant CRUD Tests - Starting';
-    RAISE NOTICE '=================================================================';
-    RAISE NOTICE '';
-END $$;
-
 -- ============================================================================
--- SETUP: Create admin user with system_admin permissions
+-- SETUP: admin user with system_admin (create_tenant, search_tenants) and a
+--   second user for tenant membership / ownership; most other calls run as user 1
+--
+-- context keys: admin, target
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __target_user_id bigint;
-BEGIN
-    RAISE NOTICE 'SETUP: Creating test admin user with system_admin...';
+do $$
+declare
+    __admin_id  bigint;
+    __target_id bigint;
+begin
+    insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email, can_login)
+    values ('tenant_test', 'tenant_test', 'normal', 'tenant_test_admin', 'tenant_test_admin', 'Tenant Test Admin', 'tenant_test_admin@test.com', true)
+    returning user_id into __admin_id;
 
-    -- Create admin user for performing tenant operations
-    INSERT INTO auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email, can_login)
-    VALUES ('tenant_test', 'tenant_test', 'normal', 'tenant_test_admin', 'tenant_test_admin', 'Tenant Test Admin', 'tenant_test_admin@test.com', true)
-    RETURNING user_id INTO __admin_id;
+    perform unsecure.assign_permission_as_system(null::integer, __admin_id, 'system_admin');
 
-    -- Assign system_admin perm set so the user has all tenant permissions
-    PERFORM unsecure.assign_permission_as_system(null::integer, __admin_id, 'system_admin');
+    insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email, can_login)
+    values ('tenant_test', 'tenant_test', 'normal', 'tenant_test_member', 'tenant_test_member', 'Tenant Test Member', 'tenant_test_member@test.com', true)
+    returning user_id into __target_id;
 
-    -- Create a secondary user for tenant membership / ownership tests
-    INSERT INTO auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email, can_login)
-    VALUES ('tenant_test', 'tenant_test', 'normal', 'tenant_test_member', 'tenant_test_member', 'Tenant Test Member', 'tenant_test_member@test.com', true)
-    RETURNING user_id INTO __target_user_id;
-
-    -- Store IDs for subsequent tests (session-scoped in transaction mode)
-    PERFORM set_config('test_tenant.admin_id', __admin_id::text, false);
-    PERFORM set_config('test_tenant.target_user_id', __target_user_id::text, false);
-
-    RAISE NOTICE 'SETUP: admin_id=%, target_user_id=%', __admin_id, __target_user_id;
-    RAISE NOTICE 'SETUP: Done';
-    RAISE NOTICE '';
-END $$;
+    perform pg_temp.ctx_set('admin', __admin_id);
+    perform pg_temp.ctx_set('target', __target_id);
+end $$;

@@ -1,108 +1,45 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- assign_permission refuses a group from another tenant (33011)
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.assign_permission(''tss_test'', {admin}, ''tss-3'', {group_b}, null, ''tenant_member'', null, 1)'
+    , '33011', 'foreign-tenant group rejected with 33011');
 
 -- ============================================================================
--- TEST 3: assign_permission refuses a group from another tenant (33011)
+-- unassign_permission refuses an assignment of another tenant (32009)
 -- ============================================================================
 do $$
-declare
-    __admin_id   bigint := (select val::bigint from _tss where key = 'admin_id');
-    __group_b_id int    := (select val::int from _tss where key = 'group_b_id');
-    __raised     text;
 begin
-    raise notice 'TEST 3: assign_permission with a foreign-tenant group';
-
-    begin
-        perform auth.assign_permission('tss_test', __admin_id, 'tss-3', __group_b_id, null, 'tenant_member', null, 1);
-    exception when others then
-        __raised := sqlstate;
-    end;
-
-    if __raised is distinct from '33011' then
-        raise exception '  FAIL: expected 33011, got %', coalesce(__raised, 'no error');
-    end if;
-
-    raise notice '  PASS: foreign-tenant group rejected with 33011';
+    perform pg_temp.assert_raises(pg_temp.fill('select * from auth.unassign_permission(''tss_test'', {admin}, ''tss-4'', {assignment_b}, 1)')
+        , '32009', 'foreign-tenant assignment rejected with 32009');
+    perform pg_temp.expect_true(exists(select from auth.permission_assignment where assignment_id = pg_temp.ctx_bigint('assignment_b'))
+        , 'foreign-tenant assignment rejected with 32009 and kept');
 end $$;
 
 -- ============================================================================
--- TEST 4: unassign_permission refuses an assignment of another tenant (32009)
+-- unassign_permission of an unknown id raises 32009
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.unassign_permission(''tss_test'', {admin}, ''tss-5'', -1, 1)'
+    , '32009', 'unknown assignment rejected with 32009');
+
+-- ============================================================================
+-- Same-tenant assign + unassign still work
 -- ============================================================================
 do $$
 declare
-    __admin_id        bigint := (select val::bigint from _tss where key = 'admin_id');
-    __assignment_b_id bigint := (select val::bigint from _tss where key = 'assignment_b_id');
-    __raised          text;
-begin
-    raise notice 'TEST 4: unassign_permission with a foreign-tenant assignment';
-
-    begin
-        perform auth.unassign_permission('tss_test', __admin_id, 'tss-4', __assignment_b_id, 1);
-    exception when others then
-        __raised := sqlstate;
-    end;
-
-    if __raised is distinct from '32009' then
-        raise exception '  FAIL: expected 32009, got %', coalesce(__raised, 'no error');
-    end if;
-
-    if not exists(select from auth.permission_assignment where assignment_id = __assignment_b_id) then
-        raise exception '  FAIL: foreign-tenant assignment was deleted';
-    end if;
-
-    raise notice '  PASS: foreign-tenant assignment rejected with 32009 and kept';
-end $$;
-
--- ============================================================================
--- TEST 5: unassign_permission of an unknown id raises 32009
--- ============================================================================
-do $$
-declare
-    __admin_id bigint := (select val::bigint from _tss where key = 'admin_id');
-    __raised   text;
-begin
-    raise notice 'TEST 5: unassign_permission with an unknown id';
-
-    begin
-        perform auth.unassign_permission('tss_test', __admin_id, 'tss-5', -1, 1);
-    exception when others then
-        __raised := sqlstate;
-    end;
-
-    if __raised is distinct from '32009' then
-        raise exception '  FAIL: expected 32009, got %', coalesce(__raised, 'no error');
-    end if;
-
-    raise notice '  PASS: unknown assignment rejected with 32009';
-end $$;
-
--- ============================================================================
--- TEST 6: same-tenant assign + unassign still work
--- ============================================================================
-do $$
-declare
-    __admin_id      bigint := (select val::bigint from _tss where key = 'admin_id');
-    __group_a_id    int    := (select val::int from _tss where key = 'group_a_id');
     __assignment_id bigint;
     __deleted_id    bigint;
 begin
-    raise notice 'TEST 6: same-tenant assign/unassign';
-
     select r.__assignment_id
-    from auth.assign_permission('tss_test', __admin_id, 'tss-6', __group_a_id, null, 'tenant_member', null, 1) r
+    from auth.assign_permission('tss_test', pg_temp.ctx_bigint('admin'), 'tss-6', pg_temp.ctx_int('group_a'), null, 'tenant_member', null, 1) r
     into __assignment_id;
-
-    if __assignment_id is null then
-        raise exception '  FAIL: assign_permission returned no assignment';
-    end if;
+    perform pg_temp.assert_not_null(__assignment_id, 'assign_permission returned an assignment');
 
     select r.__assignment_id
-    from auth.unassign_permission('tss_test', __admin_id, 'tss-6', __assignment_id, 1) r
+    from auth.unassign_permission('tss_test', pg_temp.ctx_bigint('admin'), 'tss-6', __assignment_id, 1) r
     into __deleted_id;
 
-    if __deleted_id is distinct from __assignment_id
-        or exists(select from auth.permission_assignment where assignment_id = __assignment_id) then
-        raise exception '  FAIL: unassign_permission did not delete the assignment';
-    end if;
-
-    raise notice '  PASS: same-tenant assign/unassign work';
+    perform pg_temp.expect_eq(
+        jsonb_build_object('deleted_id_matches', __deleted_id = __assignment_id,
+                           'still_exists', exists(select from auth.permission_assignment where assignment_id = __assignment_id))
+        , '{"deleted_id_matches": true, "still_exists": false}'::jsonb, 'same-tenant assign/unassign work');
 end $$;

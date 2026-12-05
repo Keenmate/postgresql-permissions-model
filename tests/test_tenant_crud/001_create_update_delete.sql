@@ -1,269 +1,128 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 1: create_tenant returns valid tenant_id and uuid
+-- create_tenant returns valid tenant_id and uuid
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := current_setting('test_tenant.admin_id')::bigint;
+do $$
+declare
     __tenant_id int;
-    __tenant_uuid uuid;
-    __tenant_title text;
-    __tenant_code text;
-BEGIN
-    RAISE NOTICE 'TEST 1: create_tenant returns valid tenant_id and uuid';
+    __uuid      uuid;
+    __title     text;
+    __code      text;
+begin
+    select ct.__tenant_id, ct.__uuid, ct.__title, ct.__code
+    from auth.create_tenant('tenant_test', pg_temp.ctx_bigint('admin'), 'tenant-test-1', 'Test Tenant Alpha', 'test_tenant_alpha') ct
+    into __tenant_id, __uuid, __title, __code;
 
-    SELECT ct.__tenant_id, ct.__uuid, ct.__title, ct.__code
-    FROM auth.create_tenant('tenant_test', __admin_id, 'tenant-test-1', 'Test Tenant Alpha', 'test_tenant_alpha') ct
-    INTO __tenant_id, __tenant_uuid, __tenant_title, __tenant_code;
+    perform pg_temp.ctx_set('tenant', __tenant_id);
+    perform pg_temp.ctx_set('created', jsonb_build_object('has_id', __tenant_id is not null, 'has_uuid', __uuid is not null
+        , 'title', __title, 'code', __code));
+end $$;
 
-    IF __tenant_id IS NULL THEN
-        RAISE EXCEPTION '  FAIL: create_tenant returned NULL tenant_id';
-    END IF;
-
-    IF __tenant_uuid IS NULL THEN
-        RAISE EXCEPTION '  FAIL: create_tenant returned NULL uuid';
-    END IF;
-
-    IF __tenant_title = 'Test Tenant Alpha' AND __tenant_code = 'test_tenant_alpha' THEN
-        RAISE NOTICE '  PASS: tenant created (id=%, uuid=%, title=%, code=%)', __tenant_id, __tenant_uuid, __tenant_title, __tenant_code;
-    ELSE
-        RAISE EXCEPTION '  FAIL: tenant data mismatch (title=%, code=%)', __tenant_title, __tenant_code;
-    END IF;
-
-    PERFORM set_config('test_tenant.tenant_id', __tenant_id::text, false);
-    PERFORM set_config('test_tenant.tenant_uuid', __tenant_uuid::text, false);
-END $$;
+select pg_temp.expect_eq(pg_temp.ctx_jsonb('created')
+    , jsonb_build_object('has_id', true, 'has_uuid', true, 'title', 'Test Tenant Alpha', 'code', 'test_tenant_alpha')
+    , 'tenant created');
 
 -- ============================================================================
--- TEST 2: create_tenant creates default groups (Tenant Admins, Tenant Members)
+-- create_tenant creates default groups (Tenant Admins, Tenant Members)
 -- ============================================================================
-DO $$
-DECLARE
-    __tenant_id int := current_setting('test_tenant.tenant_id')::int;
-    __admins_count int;
-    __members_count int;
-BEGIN
-    RAISE NOTICE 'TEST 2: create_tenant creates default groups';
-
-    SELECT count(*) FROM auth.user_group WHERE tenant_id = __tenant_id AND title = 'Tenant Admins' INTO __admins_count;
-    SELECT count(*) FROM auth.user_group WHERE tenant_id = __tenant_id AND title = 'Tenant Members' INTO __members_count;
-
-    IF __admins_count = 1 AND __members_count = 1 THEN
-        RAISE NOTICE '  PASS: default groups created (Tenant Admins=%, Tenant Members=%)', __admins_count, __members_count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected 1 Tenant Admins and 1 Tenant Members, got (admins=%, members=%)', __admins_count, __members_count;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('admins', count(*) filter (where title = 'Tenant Admins')
+                             , 'members', count(*) filter (where title = 'Tenant Members'))
+     from auth.user_group
+     where tenant_id = pg_temp.ctx_int('tenant'))
+    , jsonb_build_object('admins', 1, 'members', 1), 'default groups created');
 
 -- ============================================================================
--- TEST 3: create_tenant journals event 11001
+-- create_tenant journals event 11001
 -- ============================================================================
-DO $$
-DECLARE
-    __tenant_id int := current_setting('test_tenant.tenant_id')::int;
-    __journal_keys jsonb;
-    __journal_payload jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 3: create_tenant journals event 11001';
-
-    SELECT j.keys, j.data_payload
-    FROM public.journal j
-    WHERE j.event_id = 11001
-      AND j.created_by = 'tenant_test'
-      AND j.correlation_id = 'tenant-test-1'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_keys, __journal_payload;
-
-    IF __journal_keys IS NULL THEN
-        RAISE EXCEPTION '  FAIL: no journal entry found for event 11001';
-    END IF;
-
-    IF (__journal_keys->>'tenant')::int = __tenant_id
-       AND __journal_payload->>'tenant_title' = 'Test Tenant Alpha'
-       AND __journal_payload->>'tenant_code' = 'test_tenant_alpha' THEN
-        RAISE NOTICE '  PASS: journal keys=%, payload=%', __journal_keys, __journal_payload;
-    ELSE
-        RAISE EXCEPTION '  FAIL: journal mismatch (keys=%, payload=%)', __journal_keys, __journal_payload;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('tenant', (j.keys ->> 'tenant')::int, 'title', j.data_payload ->> 'tenant_title'
+                             , 'code', j.data_payload ->> 'tenant_code')
+     from public.journal j
+     where j.event_id = 11001
+       and j.created_by = 'tenant_test'
+       and j.correlation_id = 'tenant-test-1'
+     order by j.created_at desc
+     limit 1)
+    , jsonb_build_object('tenant', pg_temp.ctx_int('tenant'), 'title', 'Test Tenant Alpha', 'code', 'test_tenant_alpha')
+    , 'create_tenant journal keys and payload');
 
 -- ============================================================================
--- TEST 4: tenant row exists in auth.tenant with correct data
+-- tenant row exists in auth.tenant with correct data
 -- ============================================================================
-DO $$
-DECLARE
-    __tenant_id int := current_setting('test_tenant.tenant_id')::int;
-    __db_title text;
-    __db_code text;
-    __db_is_removable boolean;
-    __db_is_assignable boolean;
-BEGIN
-    RAISE NOTICE 'TEST 4: tenant row exists in auth.tenant';
-
-    SELECT title, code, is_removable, is_assignable
-    FROM auth.tenant
-    WHERE tenant_id = __tenant_id
-    INTO __db_title, __db_code, __db_is_removable, __db_is_assignable;
-
-    IF __db_title = 'Test Tenant Alpha'
-       AND __db_code = 'test_tenant_alpha'
-       AND __db_is_removable = true
-       AND __db_is_assignable = true THEN
-        RAISE NOTICE '  PASS: tenant data correct (title=%, code=%, removable=%, assignable=%)', __db_title, __db_code, __db_is_removable, __db_is_assignable;
-    ELSE
-        RAISE EXCEPTION '  FAIL: tenant data mismatch (title=%, code=%, removable=%, assignable=%)', __db_title, __db_code, __db_is_removable, __db_is_assignable;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('title', title, 'code', code, 'is_removable', is_removable, 'is_assignable', is_assignable)
+     from auth.tenant
+     where tenant_id = pg_temp.ctx_int('tenant'))
+    , jsonb_build_object('title', 'Test Tenant Alpha', 'code', 'test_tenant_alpha', 'is_removable', true, 'is_assignable', true)
+    , 'tenant data correct');
 
 -- ============================================================================
--- TEST 5: update_tenant modifies title and code
+-- update_tenant modifies title and code
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := current_setting('test_tenant.admin_id')::bigint;
-    __tenant_id int := current_setting('test_tenant.tenant_id')::int;
-    __result_title text;
-    __result_code text;
-    __db_title text;
-    __db_code text;
-BEGIN
-    RAISE NOTICE 'TEST 5: update_tenant modifies title and code';
+do $$
+begin
+    perform pg_temp.ctx_set('updated',
+        (select jsonb_build_object('title', ut.__title, 'code', ut.__code)
+         from auth.update_tenant('tenant_test', 1, 'tenant-test-upd', pg_temp.ctx_int('tenant'), 'Test Tenant Beta', 'test_tenant_beta') ut));
+end $$;
 
-    SELECT ut.__title, ut.__code
-    FROM auth.update_tenant('tenant_test', 1, 'tenant-test-upd', __tenant_id, 'Test Tenant Beta', 'test_tenant_beta') ut
-    INTO __result_title, __result_code;
-
-    IF __result_title = 'Test Tenant Beta' AND __result_code = 'test_tenant_beta' THEN
-        -- Verify in database
-        SELECT title, code FROM auth.tenant WHERE tenant_id = __tenant_id INTO __db_title, __db_code;
-
-        IF __db_title = 'Test Tenant Beta' AND __db_code = 'test_tenant_beta' THEN
-            RAISE NOTICE '  PASS: tenant updated (title=%, code=%)', __db_title, __db_code;
-        ELSE
-            RAISE EXCEPTION '  FAIL: database not updated (title=%, code=%)', __db_title, __db_code;
-        END IF;
-    ELSE
-        RAISE EXCEPTION '  FAIL: update_tenant returned wrong data (title=%, code=%)', __result_title, __result_code;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('returned', pg_temp.ctx_jsonb('updated')
+        , 'stored', (select jsonb_build_object('title', title, 'code', code) from auth.tenant where tenant_id = pg_temp.ctx_int('tenant')))
+    , jsonb_build_object('returned', jsonb_build_object('title', 'Test Tenant Beta', 'code', 'test_tenant_beta')
+        , 'stored', jsonb_build_object('title', 'Test Tenant Beta', 'code', 'test_tenant_beta'))
+    , 'tenant updated');
 
 -- ============================================================================
--- TEST 6: update_tenant journals event 11002
+-- update_tenant journals event 11002
 -- ============================================================================
-DO $$
-DECLARE
-    __tenant_id int := current_setting('test_tenant.tenant_id')::int;
-    __journal_keys jsonb;
-    __journal_payload jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 6: update_tenant journals event 11002';
-
-    SELECT j.keys, j.data_payload
-    FROM public.journal j
-    WHERE j.event_id = 11002
-      AND j.created_by = 'tenant_test'
-      AND j.correlation_id = 'tenant-test-upd'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_keys, __journal_payload;
-
-    IF __journal_keys IS NULL THEN
-        RAISE EXCEPTION '  FAIL: no journal entry found for event 11002';
-    END IF;
-
-    IF (__journal_keys->>'tenant')::int = __tenant_id
-       AND __journal_payload->>'tenant_title' = 'Test Tenant Beta' THEN
-        RAISE NOTICE '  PASS: journal keys=%, payload=%', __journal_keys, __journal_payload;
-    ELSE
-        RAISE EXCEPTION '  FAIL: journal mismatch (keys=%, payload=%)', __journal_keys, __journal_payload;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('tenant', (j.keys ->> 'tenant')::int, 'title', j.data_payload ->> 'tenant_title')
+     from public.journal j
+     where j.event_id = 11002
+       and j.created_by = 'tenant_test'
+       and j.correlation_id = 'tenant-test-upd'
+     order by j.created_at desc
+     limit 1)
+    , jsonb_build_object('tenant', pg_temp.ctx_int('tenant'), 'title', 'Test Tenant Beta')
+    , 'update_tenant journal keys and payload');
 
 -- ============================================================================
--- TEST 7: search_tenants finds the created tenant
+-- search_tenants finds the created tenant
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := current_setting('test_tenant.admin_id')::bigint;
-    __tenant_id int := current_setting('test_tenant.tenant_id')::int;
-    __found_id int;
-    __found_title text;
-    __total bigint;
-BEGIN
-    RAISE NOTICE 'TEST 7: search_tenants finds the created tenant';
-
-    SELECT st.__tenant_id, st.__title, st.__total_items
-    FROM auth.search_tenants(__admin_id, 'tenant-test-search', '{"search_text": "Beta"}'::jsonb, 1, 30, 1, null) st
-    WHERE st.__tenant_id = current_setting('test_tenant.tenant_id')::int
-    INTO __found_id, __found_title, __total;
-
-    IF __found_id = __tenant_id AND __found_title = 'Test Tenant Beta' THEN
-        RAISE NOTICE '  PASS: search found tenant (id=%, title=%, total=%)', __found_id, __found_title, __total;
-    ELSE
-        RAISE EXCEPTION '  FAIL: search did not find tenant (found_id=%, title=%)', __found_id, __found_title;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select st.__title
+     from auth.search_tenants(pg_temp.ctx_bigint('admin'), 'tenant-test-search', '{"search_text": "Beta"}'::jsonb, 1, 30, 1, null) st
+     where st.__tenant_id = pg_temp.ctx_int('tenant'))
+    , 'Test Tenant Beta', 'search found tenant');
 
 -- ============================================================================
--- TEST 8: search_tenants pagination works
+-- search_tenants pagination (page_size=1)
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := current_setting('test_tenant.admin_id')::bigint;
-    __count int;
-BEGIN
-    RAISE NOTICE 'TEST 8: search_tenants pagination (page_size=1)';
-
-    SELECT count(*)
-    FROM auth.search_tenants(__admin_id, 'tenant-test-page', null, 1, 1, 1, null) st
-    INTO __count;
-
-    IF __count <= 1 THEN
-        RAISE NOTICE '  PASS: page_size=1 returned % row(s)', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: page_size=1 returned % rows', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true(
+    (select count(*) from auth.search_tenants(pg_temp.ctx_bigint('admin'), 'tenant-test-page', null, 1, 1, 1, null)) <= 1
+    , 'page_size=1 returned at most 1 row');
 
 -- ============================================================================
--- TEST 9: delete_tenant now SOFT-deletes (row remains, deleted_at set)
+-- delete_tenant soft-deletes a fresh tenant (row remains, deleted_at set)
 -- ============================================================================
-DO $$
-DECLARE
+do $$
+declare
+    __uuid       uuid;
     __deleted_id int;
-    __db_count int;
-BEGIN
-    RAISE NOTICE 'TEST 9: delete_tenant soft-deletes a fresh tenant';
+begin
+    select ct.__uuid from auth.create_tenant('tenant_test', 1, 'tenant-test-del-setup', 'Deletable Tenant', 'del_tenant') ct
+    into __uuid;
 
-    -- Create a fresh tenant and soft-delete it
-    DECLARE __fresh_uuid uuid;
-    BEGIN
-        SELECT ct.__uuid FROM auth.create_tenant('tenant_test', 1, 'tenant-test-del-setup', 'Deletable Tenant', 'del_tenant') ct INTO __fresh_uuid;
+    select dt.__tenant_id from auth.delete_tenant('tenant_test', 1, 'tenant-test-del', __uuid) dt
+    into __deleted_id;
 
-        SELECT dt.__tenant_id
-        FROM auth.delete_tenant('tenant_test', 1, 'tenant-test-del', __fresh_uuid) dt
-        INTO __deleted_id;
-    END;
+    perform pg_temp.expect_eq(
+        (select count(*) from auth.tenant where tenant_id = __deleted_id and deleted_at is not null)
+        , 1::bigint, 'tenant soft-deleted');
+end $$;
 
-    IF __deleted_id IS NULL THEN
-        RAISE EXCEPTION '  FAIL: delete_tenant returned NULL';
-    END IF;
-
-    -- Soft delete: row still present, but deleted_at stamped
-    SELECT count(*) FROM auth.tenant WHERE tenant_id = __deleted_id AND deleted_at IS NOT NULL INTO __db_count;
-
-    IF __db_count = 1 THEN
-        RAISE NOTICE '  PASS: tenant soft-deleted (id=%, deleted_at set)', __deleted_id;
-    ELSE
-        RAISE EXCEPTION '  FAIL: tenant not soft-deleted as expected (id=%, count=%)', __deleted_id, __db_count;
-    END IF;
-END $$;
-
--- TEST 10: full soft-delete/restore/purge lifecycle lives in test_tenant_soft_delete
-DO $$
-BEGIN
-    RAISE NOTICE 'TEST 10: (lifecycle covered by test_tenant_soft_delete suite)';
-    RAISE NOTICE '  PASS: skipped';
-END $$;
+-- ============================================================================
+-- full soft-delete/restore/purge lifecycle lives in test_tenant_soft_delete
+-- ============================================================================
+select pg_temp.pass('skipped (lifecycle covered by test_tenant_soft_delete suite)');

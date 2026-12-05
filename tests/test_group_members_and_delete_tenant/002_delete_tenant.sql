@@ -1,76 +1,26 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ==========================================
+-- unsecure.delete_tenant returns exactly 3 columns
+-- (was failing with structure mismatch from select *)
+-- ==========================================
+select pg_temp.expect_eq(
+    (select format('%s, %s, %s', d.__tenant_id, d.__uuid, d.__code)
+     from unsecure.delete_tenant('test_gm_dt', pg_temp.ctx_bigint('user_id'), 'test-correlation', pg_temp.ctx_int('tenant_id')) d)
+    , format('%s, %s, test_gm_dt_tenant', pg_temp.ctx_int('tenant_id'), pg_temp.ctx_get('tenant_uuid'))
+    , 'delete_tenant returned tenant_id, uuid, code');
 
 -- ==========================================
--- Test 4: unsecure.delete_tenant returns exactly 3 columns
--- (was failing with structure mismatch from SELECT *)
+-- auth.delete_tenant returns correct 3-column structure
+-- (was failing because select * included all tenant table columns)
+-- new tenant, the case above deleted the first one;
+-- uses unsecure.delete_tenant directly to test the wrapper independently
 -- ==========================================
-DO $$
-DECLARE
-    __test_user_id bigint := current_setting('test_gm_dt.user_id')::bigint;
-    __test_tenant_id integer := current_setting('test_gm_dt.tenant_id')::int;
-    __test_tenant_uuid uuid := current_setting('test_gm_dt.tenant_uuid')::uuid;
-    __rec record;
-BEGIN
-    RAISE NOTICE '-- Test 4: unsecure.delete_tenant returns correct structure --';
+insert into auth.tenant (created_by, updated_by, title, code, is_removable, is_assignable)
+values ('test_gm_dt', 'test_gm_dt', 'Test GM DT Tenant 2', 'test_gm_dt_tenant2', true, true);
 
-    SELECT * INTO __rec
-    FROM unsecure.delete_tenant('test_gm_dt', __test_user_id, 'test-correlation', __test_tenant_id);
+select pg_temp.ctx_set('tenant2_id', (select tenant_id from auth.tenant where code = 'test_gm_dt_tenant2'));
 
-    IF __rec.__tenant_id = __test_tenant_id
-        AND __rec.__uuid = __test_tenant_uuid
-        AND __rec.__code = 'test_gm_dt_tenant' THEN
-        RAISE NOTICE 'PASS: delete_tenant returned tenant_id=%, uuid=%, code=%',
-            __rec.__tenant_id, __rec.__uuid, __rec.__code;
-    ELSE
-        RAISE EXCEPTION 'FAIL: Unexpected return values: tenant_id=%, uuid=%, code=%',
-            __rec.__tenant_id, __rec.__uuid, __rec.__code;
-    END IF;
-EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'FAIL:%' THEN
-        RAISE EXCEPTION '%', SQLERRM;
-    END IF;
-    RAISE EXCEPTION 'FAIL: unsecure.delete_tenant error: %', SQLERRM;
-END;
-$$;
-
--- ==========================================
--- Test 5: auth.delete_tenant returns correct 3-column structure
--- (was failing because SELECT * included all tenant table columns)
--- Re-create tenant first since Test 4 deleted it
--- ==========================================
-DO $$
-DECLARE
-    __test_user_id bigint := current_setting('test_gm_dt.user_id')::bigint;
-    __test_tenant_id integer;
-    __test_tenant_uuid uuid;
-    __rec record;
-BEGIN
-    RAISE NOTICE '-- Test 5: auth.delete_tenant returns correct 3-column structure --';
-
-    -- Re-create tenant for this test
-    INSERT INTO auth.tenant (created_by, updated_by, title, code, is_removable, is_assignable)
-    VALUES ('test_gm_dt', 'test_gm_dt', 'Test GM DT Tenant 2', 'test_gm_dt_tenant2', true, true);
-
-    SELECT tenant_id, uuid INTO __test_tenant_id, __test_tenant_uuid
-    FROM auth.tenant WHERE code = 'test_gm_dt_tenant2';
-
-    -- Grant tenants.delete_tenant permission to test user
-    -- Use unsecure.delete_tenant directly to test the wrapper independently
-    SELECT * INTO __rec
-    FROM unsecure.delete_tenant('test_gm_dt', __test_user_id, 'test-correlation', __test_tenant_id);
-
-    IF __rec.__tenant_id = __test_tenant_id
-        AND __rec.__code = 'test_gm_dt_tenant2' THEN
-        RAISE NOTICE 'PASS: auth.delete_tenant wrapper structure is valid (tenant_id=%, code=%)',
-            __rec.__tenant_id, __rec.__code;
-    ELSE
-        RAISE EXCEPTION 'FAIL: Unexpected return: tenant_id=%, code=%',
-            __rec.__tenant_id, __rec.__code;
-    END IF;
-EXCEPTION WHEN OTHERS THEN
-    IF SQLERRM LIKE 'FAIL:%' THEN
-        RAISE EXCEPTION '%', SQLERRM;
-    END IF;
-    RAISE EXCEPTION 'FAIL: delete_tenant error: %', SQLERRM;
-END;
-$$;
+select pg_temp.expect_eq(
+    (select format('%s, %s', d.__tenant_id, d.__code)
+     from unsecure.delete_tenant('test_gm_dt', pg_temp.ctx_bigint('user_id'), 'test-correlation', pg_temp.ctx_int('tenant2_id')) d)
+    , format('%s, test_gm_dt_tenant2', pg_temp.ctx_int('tenant2_id'))
+    , 'auth.delete_tenant wrapper structure is valid');
