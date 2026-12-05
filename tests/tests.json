@@ -4,7 +4,8 @@
     "always_cleanup": true,
     "continue_on_failure": true,
     "search_path": "public, const, ext, stage, helpers, internal, unsecure, auth, triggers",
-    "helpers": true
+    "helpers": true,
+    "setup": ["shared/assert.sql"]
   },
   "order": [
     "test_connection",

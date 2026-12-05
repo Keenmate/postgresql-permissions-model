@@ -4,5 +4,5 @@
 .claude/*.local.*
 __pycache__
 
-# local debee settings (not loaded by debee, kept out of git)
+# debee "local" environment (-e local): localhost connection with a password, kept out of git
 debee.local.env
