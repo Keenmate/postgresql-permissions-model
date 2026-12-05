@@ -1,4 +1,11 @@
 {
+  "defaults": {
+    "isolation": "transaction",
+    "always_cleanup": true,
+    "continue_on_failure": true,
+    "search_path": "public, const, ext, stage, helpers, internal, unsecure, auth, triggers",
+    "helpers": true
+  },
   "order": [
     "test_connection",
     "test_setup_verification",
@@ -23,5 +30,94 @@
     "test_mfa",
     "test_mfa_policy",
     "test_invitation"
-  ]
+  ],
+  "groups": {
+    "smoke": [
+      "test_connection",
+      "test_connectivity",
+      "test_setup_verification"
+    ],
+    "users": [
+      "test_registration_login_events",
+      "test_disabled_locked_users",
+      "test_identity_and_providers",
+      "test_identity_user_data",
+      "test_user_data",
+      "test_user_blacklist",
+      "test_service_user_info.sql",
+      "test_audit_registration",
+      "test_audit_global_user_state",
+      "test_audit_preprovisioning",
+      "test_audit_and_user_ops"
+    ],
+    "authentication": [
+      "test_auto_lockout",
+      "test_mfa",
+      "test_mfa_policy",
+      "test_tokens",
+      "test_audit_authentication"
+    ],
+    "tenants": [
+      "test_tenant_crud",
+      "test_tenant_soft_delete",
+      "test_cross_tenant_access",
+      "test_tenant_scoping_security",
+      "test_group_members_and_delete_tenant",
+      "test_ownership",
+      "test_audit_tenancy",
+      "test_audit_cross_tenant",
+      "test_audit_tenant_membership",
+      "test_audit_tenant_templates",
+      "test_audit_owner",
+      "test_audit_admin_hierarchy"
+    ],
+    "groups": [
+      "test_group_crud",
+      "test_group_types",
+      "test_auth_group_member_tenant",
+      "test_audit_group_sync",
+      "test_audit_default_groups",
+      "test_audit_rules",
+      "test_audit_platform_groups"
+    ],
+    "permissions": [
+      "test_permission_crud",
+      "test_permission_checks",
+      "test_permission_cache_invalidation",
+      "test_short_code",
+      "test_ensure_functions",
+      "test_audit_permission_state",
+      "test_audit_escalation"
+    ],
+    "resources": [
+      "test_resource_access",
+      "test_resource_access_path",
+      "test_resource_roles",
+      "test_audit_resource_access"
+    ],
+    "api_keys": [
+      "test_api_keys",
+      "test_outbound_api_keys"
+    ],
+    "workflows": [
+      "test_invitation",
+      "test_audit_actions"
+    ],
+    "platform": [
+      "test_provider_crud",
+      "test_event_code_management",
+      "test_language_translation",
+      "test_correlation_id",
+      "test_search_functions",
+      "test_audit_global_ops"
+    ],
+    "audit": [
+      "test_audit_*"
+    ],
+    "security": [
+      "@tenants",
+      "@permissions",
+      "@resources"
+    ]
+  }
 }
