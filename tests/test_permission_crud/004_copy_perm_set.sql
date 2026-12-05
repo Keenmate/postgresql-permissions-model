@@ -1,84 +1,51 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 14: unsecure.copy_perm_set with NULL _new_title (bug regression)
+-- unsecure.copy_perm_set with NULL _new_title (bug regression)
+--   copies to a second tenant, the title is derived from the source
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_pc.user_id')::bigint;
-    __perm_set_code text := current_setting('test_pc.perm_set_code');
+do $$
+declare
     __copied_id int;
+begin
+    insert into auth.tenant (created_by, updated_by, title, code)
+    values ('perm_crud_test', 'perm_crud_test', 'PC Copy Target Tenant', 'pc_copy_target')
+    on conflict do nothing;
+
+    select ps.perm_set_id
+    from unsecure.copy_perm_set('perm_crud_test', 1, 'pc-corr-14', pg_temp.ctx_get('perm_set_code'), 1,
+        (select tenant_id from auth.tenant where code = 'pc_copy_target'), null) ps
+    into __copied_id;
+
+    perform pg_temp.expect_true(__copied_id is not null, 'copy_perm_set with NULL title succeeded');
+end $$;
+
+-- ============================================================================
+-- unsecure.copy_perm_set with provided _new_title
+-- ============================================================================
+do $$
+declare
+    __copied_id   int;
     __copied_code text;
-BEGIN
-    RAISE NOTICE 'TEST 14: unsecure.copy_perm_set - NULL _new_title (regression)';
+begin
+    select ps.perm_set_id, ps.code
+    from unsecure.copy_perm_set('perm_crud_test', 1, 'pc-corr-15', pg_temp.ctx_get('perm_set_code'), 1, 1, 'PC Copied Perm Set Custom') ps
+    into __copied_id, __copied_code;
 
-    -- Copy to a different tenant with NULL title (should derive from source)
-    -- Create a second tenant for the copy target
-    INSERT INTO auth.tenant (created_by, updated_by, title, code)
-    VALUES ('perm_crud_test', 'perm_crud_test', 'PC Copy Target Tenant', 'pc_copy_target')
-    ON CONFLICT DO NOTHING;
-
-    SELECT ps.perm_set_id, ps.code
-    FROM unsecure.copy_perm_set('perm_crud_test', __user_id, 'pc-corr-14',
-        __perm_set_code, 1,
-        (SELECT tenant_id FROM auth.tenant WHERE code = 'pc_copy_target'),
-        null) ps
-    INTO __copied_id, __copied_code;
-
-    IF __copied_id IS NOT NULL THEN
-        PERFORM set_config('test_pc.copied_null_perm_set_id', __copied_id::text, false);
-        RAISE NOTICE '  PASS: copy_perm_set with NULL title succeeded (id=%, code=%)', __copied_id, __copied_code;
-    ELSE
-        RAISE EXCEPTION '  FAIL: copy_perm_set with NULL title returned null';
-    END IF;
-END $$;
+    perform pg_temp.ctx_set('copied_custom_perm_set_id', __copied_id);
+    perform pg_temp.assert_not_null(__copied_id, 'copied perm set id');
+    perform pg_temp.expect_eq(__copied_code, 'pc_copied_perm_set_custom', 'copy_perm_set with custom title');
+end $$;
 
 -- ============================================================================
--- TEST 15: unsecure.copy_perm_set with provided _new_title
+-- copied perm set inherits permissions from source
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_pc.user_id')::bigint;
-    __perm_set_code text := current_setting('test_pc.perm_set_code');
-    __copied_id int;
-    __copied_code text;
-BEGIN
-    RAISE NOTICE 'TEST 15: unsecure.copy_perm_set - with provided _new_title';
-
-    SELECT ps.perm_set_id, ps.code
-    FROM unsecure.copy_perm_set('perm_crud_test', __user_id, 'pc-corr-15',
-        __perm_set_code, 1, 1, 'PC Copied Perm Set Custom') ps
-    INTO __copied_id, __copied_code;
-
-    IF __copied_id IS NOT NULL AND __copied_code = 'pc_copied_perm_set_custom' THEN
-        PERFORM set_config('test_pc.copied_custom_perm_set_id', __copied_id::text, false);
-        RAISE NOTICE '  PASS: copy_perm_set with custom title (id=%, code=%)', __copied_id, __copied_code;
-    ELSE
-        RAISE EXCEPTION '  FAIL: unexpected result (id=%, code=%)', __copied_id, __copied_code;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 16: Copied perm set inherits permissions from source
--- ============================================================================
-DO $$
-DECLARE
-    __copied_id int := current_setting('test_pc.copied_custom_perm_set_id')::int;
-    __perm_set_id int := current_setting('test_pc.perm_set_id')::int;
+do $$
+declare
     __source_count int;
-    __copy_count int;
-BEGIN
-    RAISE NOTICE 'TEST 16: Copied perm set inherits permissions from source';
+    __copy_count   int;
+begin
+    select count(*) into __source_count from auth.perm_set_perm where perm_set_id = pg_temp.ctx_int('perm_set_id');
+    select count(*) into __copy_count from auth.perm_set_perm where perm_set_id = pg_temp.ctx_int('copied_custom_perm_set_id');
 
-    SELECT count(*) INTO __source_count
-    FROM auth.perm_set_perm WHERE perm_set_id = __perm_set_id;
-
-    SELECT count(*) INTO __copy_count
-    FROM auth.perm_set_perm WHERE perm_set_id = __copied_id;
-
-    IF __copy_count = __source_count AND __copy_count > 0 THEN
-        RAISE NOTICE '  PASS: copied perm set has % permissions (same as source)', __copy_count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: permission count mismatch (source=%, copy=%)', __source_count, __copy_count;
-    END IF;
-END $$;
+    perform pg_temp.assert_true(__copy_count > 0, 'copied perm set has permissions');
+    perform pg_temp.expect_eq(__copy_count, __source_count, 'copied perm set has the same permissions as source');
+end $$;

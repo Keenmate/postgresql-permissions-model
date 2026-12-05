@@ -1,6 +1,4 @@
 {
   "name": "Ensure Functions",
-  "description": "Tests for auth.ensure_permissions, auth.ensure_perm_sets, auth.ensure_user_groups, auth.ensure_user_group_mappings, and auth.ensure_invitation_templates bulk idempotent creation functions, including _is_final_state sync behavior",
-  "always_cleanup": true,
-  "isolation": "transaction"
+  "description": "Tests for auth.ensure_permissions, auth.ensure_perm_sets, auth.ensure_user_groups, auth.ensure_user_group_mappings, and auth.ensure_invitation_templates bulk idempotent creation functions, including _is_final_state sync behavior"
 }

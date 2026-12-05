@@ -1,5 +1,3 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- SETUP (all in tenant B, one test permission 'audit04_perm')
 --   u_group  : manual member of group G, G holds the permission
@@ -8,23 +6,17 @@ set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, 
 --              to group GM which holds the permission (membership is created by
 --              the first permission check)
 --   owner_b  : tenant-wide owner of B, no permissions
+--
+-- context keys: b_id, perm, g_id, gm_id, u_group, u_direct, u_mapped, owner_b
 -- ============================================================================
 do $$
 declare
-    __b_id      int;
-    __perm      text;
-    __g_id      int;
-    __gm_id     int;
-    __u_group   bigint;
-    __u_direct  bigint;
-    __u_mapped  bigint;
-    __owner_b   bigint;
+    __b_id  int;
+    __perm  text;
+    __g_id  int;
+    __gm_id int;
+    __id    bigint;
 begin
-    raise notice '';
-    raise notice '=================================================================';
-    raise notice 'Audit 04: disabled and deleted state removes access - Starting';
-    raise notice '=================================================================';
-
     select t.__tenant_id from auth.create_tenant('audit04', 1, 'audit04-setup', 'Audit04 Tenant B', 'audit04_b') t
     into __b_id;
 
@@ -47,43 +39,50 @@ begin
 
     insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, can_login)
     values ('audit04', 'audit04', 'normal', 'audit04_u_group', 'audit04_u_group', 'U group', true)
-    returning user_id into __u_group;
+    returning user_id into __id;
     insert into auth.user_group_member (created_by, user_group_id, user_id, member_type_code)
-    values ('audit04', __g_id, __u_group, 'manual');
+    values ('audit04', __g_id, __id, 'manual');
+    perform pg_temp.ctx_set('u_group', __id);
 
     insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, can_login)
     values ('audit04', 'audit04', 'normal', 'audit04_u_direct', 'audit04_u_direct', 'U direct', true)
-    returning user_id into __u_direct;
-    perform unsecure.assign_permission_as_system(null::integer, __u_direct, null, __perm, __b_id);
+    returning user_id into __id;
+    perform unsecure.assign_permission_as_system(null::integer, __id, null, __perm, __b_id);
+    perform pg_temp.ctx_set('u_direct', __id);
 
     insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, can_login, last_used_provider_code)
     values ('audit04', 'audit04', 'normal', 'audit04_u_mapped', 'audit04_u_mapped', 'U mapped', true, 'audit04_idp')
-    returning user_id into __u_mapped;
+    returning user_id into __id;
     insert into auth.user_identity (created_by, updated_by, provider_code, user_id, uid, provider_oid, is_active, provider_groups)
-    values ('audit04', 'audit04', 'audit04_idp', __u_mapped, 'uid-audit04-mapped', 'oid-audit04-mapped', true, array ['audit04-grp']);
+    values ('audit04', 'audit04', 'audit04_idp', __id, 'uid-audit04-mapped', 'oid-audit04-mapped', true, array ['audit04-grp']);
+    perform pg_temp.ctx_set('u_mapped', __id);
 
     insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, can_login)
     values ('audit04', 'audit04', 'normal', 'audit04_owner_b', 'audit04_owner_b', 'Owner B', true)
-    returning user_id into __owner_b;
-    insert into auth.owner (created_by, tenant_id, user_group_id, user_id) values ('audit04', __b_id, null, __owner_b);
+    returning user_id into __id;
+    insert into auth.owner (created_by, tenant_id, user_group_id, user_id) values ('audit04', __b_id, null, __id);
+    perform pg_temp.ctx_set('owner_b', __id);
 
-    create temp table if not exists _a04 (key text primary key, val text);
-    delete from _a04;
-    insert into _a04 values
-        ('b_id', __b_id::text), ('perm', __perm), ('g_id', __g_id::text), ('gm_id', __gm_id::text),
-        ('u_group', __u_group::text), ('u_direct', __u_direct::text), ('u_mapped', __u_mapped::text), ('owner_b', __owner_b::text);
-
-    raise notice 'SETUP: B=%, perm=%, G=%, GM=%, u_group=%, u_direct=%, u_mapped=%, owner_b=%',
-        __b_id, __perm, __g_id, __gm_id, __u_group, __u_direct, __u_mapped, __owner_b;
+    perform pg_temp.ctx_set('b_id', __b_id);
+    perform pg_temp.ctx_set('perm', __perm);
+    perform pg_temp.ctx_set('g_id', __g_id);
+    perform pg_temp.ctx_set('gm_id', __gm_id);
 end $$;
 
--- silent check helper for this suite; the owner is checked on a permission of the
--- tenant_owner perm set (owners hold that set, not arbitrary permissions - v2.12)
-create or replace function pg_temp.a04_can(_who text) returns boolean
+-- silent check of the context user _who in tenant B; the owner is checked on a permission
+-- of the tenant_owner perm set (owners hold that set, not arbitrary permissions - v2.12)
+create or replace function pg_temp.can(_who text) returns boolean
     language sql
 as $$
-select auth.has_permission((select val::bigint from _a04 where key = _who), 'audit04',
-                           case when _who = 'owner_b' then 'groups.create_group'
-                                else (select val from _a04 where key = 'perm') end,
-                           (select val::int from _a04 where key = 'b_id'), false);
+select auth.has_permission(pg_temp.ctx_bigint(_who), 'audit04',
+                           case when _who = 'owner_b' then 'groups.create_group' else pg_temp.ctx_get('perm') end,
+                           pg_temp.ctx_int('b_id'), false);
+$$;
+
+-- the four paths at once, for the all-grant / all-deny cases
+create or replace function pg_temp.can_all() returns text
+    language sql
+as $$
+select format('group %s, direct %s, mapped %s, owner %s',
+              pg_temp.can('u_group')::text, pg_temp.can('u_direct')::text, pg_temp.can('u_mapped')::text, pg_temp.can('owner_b')::text);
 $$;

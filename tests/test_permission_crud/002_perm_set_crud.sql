@@ -1,100 +1,58 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 4: auth.create_perm_set creates a perm set
+-- auth.create_perm_set creates a perm set
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_pc.user_id')::bigint;
-    __child_perm text := current_setting('test_pc.child_perm_code');
-    __perm_set_id int;
+do $$
+declare
+    __perm_set_id   int;
     __perm_set_code text;
-BEGIN
-    RAISE NOTICE 'TEST 4: auth.create_perm_set - create perm set with permission';
+begin
+    select ps.__perm_set_id, ps.__code
+    from auth.create_perm_set('perm_crud_test', 1, 'pc-corr-4', 'PC Test Perm Set',
+        false, true, array[pg_temp.ctx_get('child_perm_code')]) ps
+    into __perm_set_id, __perm_set_code;
 
-    SELECT ps.__perm_set_id, ps.__code
-    FROM auth.create_perm_set('perm_crud_test', __user_id, 'pc-corr-4', 'PC Test Perm Set',
-        false, true, array[__child_perm]) ps
-    INTO __perm_set_id, __perm_set_code;
-
-    IF __perm_set_id IS NOT NULL AND __perm_set_code = 'pc_test_perm_set' THEN
-        PERFORM set_config('test_pc.perm_set_id', __perm_set_id::text, false);
-        PERFORM set_config('test_pc.perm_set_code', __perm_set_code, false);
-        RAISE NOTICE '  PASS: perm set created (id=%, code=%)', __perm_set_id, __perm_set_code;
-    ELSE
-        RAISE EXCEPTION '  FAIL: unexpected result (id=%, code=%)', __perm_set_id, __perm_set_code;
-    END IF;
-END $$;
+    perform pg_temp.ctx_set('perm_set_id', __perm_set_id);
+    perform pg_temp.ctx_set('perm_set_code', __perm_set_code);
+    perform pg_temp.assert_not_null(__perm_set_id, 'perm set id');
+    perform pg_temp.expect_eq(__perm_set_code, 'pc_test_perm_set', 'perm set created');
+end $$;
 
 -- ============================================================================
--- TEST 5: auth.update_perm_set updates the title
+-- auth.update_perm_set updates the title
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_pc.user_id')::bigint;
-    __perm_set_id int := current_setting('test_pc.perm_set_id')::int;
-    __result_id int;
-BEGIN
-    RAISE NOTICE 'TEST 5: auth.update_perm_set - update perm set title';
-
-    SELECT ps.__perm_set_id
-    FROM auth.update_perm_set('perm_crud_test', __user_id, 'pc-corr-5', __perm_set_id, 'PC Test Perm Set Updated') ps
-    INTO __result_id;
-
-    IF __result_id = __perm_set_id THEN
-        RAISE NOTICE '  PASS: perm set updated (id=%)', __result_id;
-    ELSE
-        RAISE EXCEPTION '  FAIL: update returned unexpected id (expected=%, got=%)', __perm_set_id, __result_id;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select ps.__perm_set_id
+     from auth.update_perm_set('perm_crud_test', 1, 'pc-corr-5', pg_temp.ctx_int('perm_set_id'), 'PC Test Perm Set Updated') ps)
+    , pg_temp.ctx_int('perm_set_id'), 'perm set updated');
 
 -- ============================================================================
--- TEST 6: delete perm set by direct SQL (no auth.delete_perm_set function exists)
+-- delete perm set by direct SQL (no auth.delete_perm_set function exists)
 -- ============================================================================
-DO $$
-DECLARE
-    __perm_set_id int := current_setting('test_pc.perm_set_id')::int;
-    __still_exists boolean;
-BEGIN
-    RAISE NOTICE 'TEST 6: delete perm set via direct SQL';
+do $$
+declare
+    __perm_set_id int := pg_temp.ctx_int('perm_set_id');
+begin
+    delete from auth.permission_assignment where perm_set_id = __perm_set_id;
+    delete from auth.perm_set_perm where perm_set_id = __perm_set_id;
+    delete from auth.perm_set where perm_set_id = __perm_set_id;
 
-    -- Clean up assignment references first
-    DELETE FROM auth.permission_assignment WHERE perm_set_id = __perm_set_id;
-    DELETE FROM auth.perm_set_perm WHERE perm_set_id = __perm_set_id;
-    DELETE FROM auth.perm_set WHERE perm_set_id = __perm_set_id;
-
-    SELECT exists(SELECT FROM auth.perm_set WHERE perm_set_id = __perm_set_id)
-    INTO __still_exists;
-
-    IF NOT __still_exists THEN
-        RAISE NOTICE '  PASS: perm set deleted (id=%)', __perm_set_id;
-    ELSE
-        RAISE EXCEPTION '  FAIL: perm set still exists after delete (id=%)', __perm_set_id;
-    END IF;
-END $$;
+    perform pg_temp.expect_false(exists(select from auth.perm_set where perm_set_id = __perm_set_id), 'perm set deleted');
+end $$;
 
 -- ============================================================================
--- TEST 7: Recreate perm set for subsequent assignment tests
+-- recreate perm set for the assignment tests
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_pc.user_id')::bigint;
-    __child_perm text := current_setting('test_pc.child_perm_code');
-    __perm_set_id int;
+do $$
+declare
+    __perm_set_id   int;
     __perm_set_code text;
-BEGIN
-    RAISE NOTICE 'TEST 7: Recreate perm set for assignment tests';
+begin
+    select ps.__perm_set_id, ps.__code
+    from auth.create_perm_set('perm_crud_test', 1, 'pc-corr-7', 'PC Test Perm Set 2',
+        false, true, array[pg_temp.ctx_get('child_perm_code')]) ps
+    into __perm_set_id, __perm_set_code;
 
-    SELECT ps.__perm_set_id, ps.__code
-    FROM auth.create_perm_set('perm_crud_test', __user_id, 'pc-corr-7', 'PC Test Perm Set 2',
-        false, true, array[__child_perm]) ps
-    INTO __perm_set_id, __perm_set_code;
-
-    IF __perm_set_id IS NOT NULL THEN
-        PERFORM set_config('test_pc.perm_set_id', __perm_set_id::text, false);
-        PERFORM set_config('test_pc.perm_set_code', __perm_set_code, false);
-        RAISE NOTICE '  PASS: perm set recreated (id=%, code=%)', __perm_set_id, __perm_set_code;
-    ELSE
-        RAISE EXCEPTION '  FAIL: could not recreate perm set';
-    END IF;
-END $$;
+    perform pg_temp.ctx_set('perm_set_id', __perm_set_id);
+    perform pg_temp.ctx_set('perm_set_code', __perm_set_code);
+    perform pg_temp.expect_true(__perm_set_id is not null, 'perm set recreated');
+end $$;

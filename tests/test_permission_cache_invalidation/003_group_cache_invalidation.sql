@@ -1,93 +1,43 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 7: assign_permission to group invalidates member cache (soft invalidation)
+-- assign_permission to group invalidates member cache (soft invalidation:
+-- expiration_date = now(), so only valid rows are counted)
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint;
-    __group_id int;
-    __valid_before int;
-    __valid_after int;
+do $$
+declare
+    __user_id       bigint := pg_temp.ctx_bigint('user');
+    __before        int;
     __assignment_id bigint;
-BEGIN
-    RAISE NOTICE 'TEST 7: assign_permission to group invalidates member cache';
+begin
+    perform pg_temp.seed_cache(__user_id);
+    __before := pg_temp.cache_count(__user_id, true);
 
-    SELECT user_id INTO __user_id FROM auth.user_info WHERE username = 'cache_test_user';
-    SELECT user_group_id INTO __group_id FROM auth.user_group WHERE code = 'cache_test_group';
+    select assignment_id into __assignment_id
+    from unsecure.assign_permission('test', 1, null, pg_temp.ctx_int('group'), null, null, 'cache_test_perm', 1);
 
-    -- Populate cache with valid expiration
-    INSERT INTO auth.user_permission_cache (created_by, user_id, tenant_id, tenant_uuid, groups, permissions, expiration_date)
-    SELECT 'test', __user_id, 1, t.uuid, ARRAY['test'], ARRAY['test'], now() + interval '1 hour'
-    FROM auth.tenant t WHERE t.tenant_id = 1
-    ON CONFLICT (user_id, tenant_id) DO UPDATE SET expiration_date = now() + interval '1 hour';
+    perform pg_temp.expect_eq(array[__before, pg_temp.cache_count(__user_id, true)], array[1, 0], 'Group member cache soft-invalidated on assign');
 
-    -- Count valid (non-expired) cache entries
-    SELECT count(*) INTO __valid_before FROM auth.user_permission_cache
-    WHERE user_id = __user_id AND tenant_id = 1 AND expiration_date > now();
-
-    -- Assign permission to group (triggers soft invalidation)
-    SELECT assignment_id INTO __assignment_id
-    FROM unsecure.assign_permission('test', 1, null, __group_id, null, null, 'cache_test_perm', 1);
-
-    -- Count valid cache entries after (soft invalidation sets expiration_date = now())
-    SELECT count(*) INTO __valid_after FROM auth.user_permission_cache
-    WHERE user_id = __user_id AND tenant_id = 1 AND expiration_date > now();
-
-    IF __valid_before > 0 AND __valid_after = 0 THEN
-        RAISE NOTICE '  PASS: Group member cache soft-invalidated on assign (valid: % -> %)', __valid_before, __valid_after;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Group member cache not invalidated (valid: % -> %)', __valid_before, __valid_after;
-    END IF;
-
-    -- Cleanup
-    DELETE FROM auth.permission_assignment WHERE assignment_id = __assignment_id;
-    DELETE FROM auth.user_permission_cache WHERE user_id = __user_id AND tenant_id = 1;
-END $$;
+    delete from auth.permission_assignment where assignment_id = __assignment_id;
+    delete from auth.user_permission_cache where user_id = __user_id and tenant_id = 1;
+end $$;
 
 -- ============================================================================
--- TEST 8: unassign_permission from group invalidates member cache (soft invalidation)
+-- unassign_permission from group invalidates member cache (soft invalidation)
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint;
-    __group_id int;
-    __valid_before int;
-    __valid_after int;
+do $$
+declare
+    __user_id       bigint := pg_temp.ctx_bigint('user');
+    __before        int;
     __assignment_id bigint;
-BEGIN
-    RAISE NOTICE 'TEST 8: unassign_permission from group invalidates member cache';
+begin
+    select assignment_id into __assignment_id
+    from unsecure.assign_permission('test', 1, null, pg_temp.ctx_int('group'), null, null, 'cache_test_perm', 1);
 
-    SELECT user_id INTO __user_id FROM auth.user_info WHERE username = 'cache_test_user';
-    SELECT user_group_id INTO __group_id FROM auth.user_group WHERE code = 'cache_test_group';
+    perform pg_temp.seed_cache(__user_id);
+    __before := pg_temp.cache_count(__user_id, true);
 
-    -- Create assignment first
-    SELECT assignment_id INTO __assignment_id
-    FROM unsecure.assign_permission('test', 1, null, __group_id, null, null, 'cache_test_perm', 1);
+    perform unsecure.unassign_permission('test', 1, null, __assignment_id, 1);
 
-    -- Populate cache with valid expiration
-    INSERT INTO auth.user_permission_cache (created_by, user_id, tenant_id, tenant_uuid, groups, permissions, expiration_date)
-    SELECT 'test', __user_id, 1, t.uuid, ARRAY['test'], ARRAY['test'], now() + interval '1 hour'
-    FROM auth.tenant t WHERE t.tenant_id = 1
-    ON CONFLICT (user_id, tenant_id) DO UPDATE SET expiration_date = now() + interval '1 hour';
+    perform pg_temp.expect_eq(array[__before, pg_temp.cache_count(__user_id, true)], array[1, 0], 'Group member cache soft-invalidated on unassign');
 
-    -- Count valid cache entries
-    SELECT count(*) INTO __valid_before FROM auth.user_permission_cache
-    WHERE user_id = __user_id AND tenant_id = 1 AND expiration_date > now();
-
-    -- Unassign permission from group (triggers soft invalidation)
-    PERFORM unsecure.unassign_permission('test', 1, null, __assignment_id, 1);
-
-    -- Count valid cache entries after
-    SELECT count(*) INTO __valid_after FROM auth.user_permission_cache
-    WHERE user_id = __user_id AND tenant_id = 1 AND expiration_date > now();
-
-    IF __valid_before > 0 AND __valid_after = 0 THEN
-        RAISE NOTICE '  PASS: Group member cache soft-invalidated on unassign (valid: % -> %)', __valid_before, __valid_after;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Group member cache not invalidated (valid: % -> %)', __valid_before, __valid_after;
-    END IF;
-
-    -- Cleanup
-    DELETE FROM auth.user_permission_cache WHERE user_id = __user_id AND tenant_id = 1;
-END $$;
+    delete from auth.user_permission_cache where user_id = __user_id and tenant_id = 1;
+end $$;

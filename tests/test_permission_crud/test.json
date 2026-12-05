@@ -1,6 +1,4 @@
 {
   "name": "Permission CRUD",
-  "description": "Permission and perm set CRUD, assignment/unassignment, copy_perm_set with NULL and provided title",
-  "always_cleanup": true,
-  "isolation": "transaction"
+  "description": "Permission and perm set CRUD, assignment/unassignment, copy_perm_set with NULL and provided title"
 }

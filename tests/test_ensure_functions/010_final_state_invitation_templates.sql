@@ -1,168 +1,78 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- _is_final_state=true with null source raises error
+-- ============================================================================
+-- the original block matched the message '_source is required ...' (a plain raise exception, P0001)
+select pg_temp.expect_raises('select * from auth.ensure_invitation_templates(''test_ef'', 1, ''test_ensure_functions''
+        , ''[{"code": "dummy_tmpl", "title": "Dummy"}]''::jsonb, 1, null, true)'
+    , 'P0001', 'Correctly raised error for null source');
 
 -- ============================================================================
--- TEST 52: _is_final_state=true with null source raises error
+-- Default does NOT remove templates
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id        bigint := current_setting('test_ef.user_id')::bigint;
-    __correlation_id text   := current_setting('test_ef.correlation_id');
-BEGIN
-    RAISE NOTICE 'TEST 52: ensure_invitation_templates - final_state with null source raises error';
+do $$
+declare
+    __before int;
+begin
+    -- 2 templates with source 'fs_tmpl_test'
+    perform auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+        , '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}, {"code": "fs_tmpl_beta", "title": "FS Beta"}]'::jsonb
+        , 1, 'fs_tmpl_test');
 
-    BEGIN
-        PERFORM auth.ensure_invitation_templates(
-            'test_ef', __user_id, __correlation_id,
-            '[{"code": "dummy_tmpl", "title": "Dummy"}]'::jsonb,
-            1,      -- _tenant_id
-            null,   -- _source = null
-            true    -- _is_final_state = true
-        );
-        RAISE EXCEPTION '  FAIL: Expected error was not thrown for null source with _is_final_state=true';
-    EXCEPTION
-        WHEN OTHERS THEN
-            IF SQLERRM LIKE '%_source is required%' THEN
-                RAISE NOTICE '  PASS: Correctly raised error for null source (sqlerrm=%)', SQLERRM;
-            ELSE
-                RAISE EXCEPTION '  FAIL: Unexpected error: % %', SQLSTATE, SQLERRM;
-            END IF;
-    END;
-END $$;
+    select count(*) into __before from auth.invitation_template where source = 'fs_tmpl_test' and tenant_id = 1;
+
+    -- only 1 template, _is_final_state defaults to false
+    perform auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+        , '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb, 1, 'fs_tmpl_test');
+
+    perform pg_temp.expect_eq(
+        jsonb_build_object('before', __before, 'after', (select count(*) from auth.invitation_template where source = 'fs_tmpl_test' and tenant_id = 1))
+        , '{"before": 2, "after": 2}'::jsonb
+        , 'Default mode did not remove templates');
+end $$;
 
 -- ============================================================================
--- TEST 53: Default does NOT remove templates
+-- _is_final_state=true removes unlisted same-source templates
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id        bigint := current_setting('test_ef.user_id')::bigint;
-    __correlation_id text   := current_setting('test_ef.correlation_id');
-    __count_before   int;
-    __count_after    int;
-BEGIN
-    RAISE NOTICE 'TEST 53: ensure_invitation_templates - default does NOT remove templates';
+-- only Alpha, final_state=true => Beta is removed
+do $$
+begin
+    perform auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+        , '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb, 1, 'fs_tmpl_test', true);
+end $$;
 
-    -- Create 2 templates with source 'fs_tmpl_test'
-    PERFORM auth.ensure_invitation_templates(
-        'test_ef', __user_id, __correlation_id,
-        '[
-            {"code": "fs_tmpl_alpha", "title": "FS Alpha"},
-            {"code": "fs_tmpl_beta", "title": "FS Beta"}
-        ]'::jsonb,
-        1,
-        'fs_tmpl_test'
-    );
-
-    SELECT count(*) INTO __count_before
-    FROM auth.invitation_template WHERE source = 'fs_tmpl_test' AND tenant_id = 1;
-
-    -- Call with only 1 template, _is_final_state defaults to false
-    PERFORM auth.ensure_invitation_templates(
-        'test_ef', __user_id, __correlation_id,
-        '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb,
-        1,
-        'fs_tmpl_test'
-    );
-
-    SELECT count(*) INTO __count_after
-    FROM auth.invitation_template WHERE source = 'fs_tmpl_test' AND tenant_id = 1;
-
-    IF __count_before = __count_after AND __count_after = 2 THEN
-        RAISE NOTICE '  PASS: Default mode did not remove templates (before=%, after=%)', __count_before, __count_after;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Default mode should not remove (before=%, after=%)', __count_before, __count_after;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object(
+        'count', (select count(*) from auth.invitation_template where source = 'fs_tmpl_test' and tenant_id = 1),
+        'alpha', exists(select 1 from auth.invitation_template where code = 'fs_tmpl_alpha' and tenant_id = 1),
+        'beta', exists(select 1 from auth.invitation_template where code = 'fs_tmpl_beta' and tenant_id = 1))
+    , '{"count": 1, "alpha": true, "beta": false}'::jsonb
+    , 'Final state removed Beta');
 
 -- ============================================================================
--- TEST 54: _is_final_state=true removes unlisted same-source templates
+-- _is_final_state=true does NOT remove different-source templates
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id        bigint := current_setting('test_ef.user_id')::bigint;
-    __correlation_id text   := current_setting('test_ef.correlation_id');
-    __count          int;
-    __alpha_exists   boolean;
-    __beta_exists    boolean;
-BEGIN
-    RAISE NOTICE 'TEST 54: ensure_invitation_templates - final_state removes unlisted same-source templates';
+do $$
+begin
+    perform auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+        , '[{"code": "other_src_tmpl", "title": "Other Source"}]'::jsonb, 1, 'other_tmpl_source');
 
-    -- Call with only Alpha, final_state=true => Beta should be removed
-    PERFORM auth.ensure_invitation_templates(
-        'test_ef', __user_id, __correlation_id,
-        '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb,
-        1,
-        'fs_tmpl_test',
-        true  -- _is_final_state
-    );
+    -- final state for the 'fs_tmpl_test' source
+    perform auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+        , '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb, 1, 'fs_tmpl_test', true);
+end $$;
 
-    SELECT count(*) INTO __count FROM auth.invitation_template WHERE source = 'fs_tmpl_test' AND tenant_id = 1;
-
-    SELECT
-        exists(SELECT 1 FROM auth.invitation_template WHERE code = 'fs_tmpl_alpha' AND tenant_id = 1),
-        exists(SELECT 1 FROM auth.invitation_template WHERE code = 'fs_tmpl_beta' AND tenant_id = 1)
-    INTO __alpha_exists, __beta_exists;
-
-    IF __count = 1 AND __alpha_exists AND NOT __beta_exists THEN
-        RAISE NOTICE '  PASS: Final state removed Beta (count=%, alpha=%, beta=%)', __count, __alpha_exists, __beta_exists;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Final state removal wrong (count=%, alpha=%, beta=%)', __count, __alpha_exists, __beta_exists;
-    END IF;
-END $$;
+select pg_temp.expect_eq((select count(*) from auth.invitation_template where source = 'other_tmpl_source' and tenant_id = 1)
+    , 1::bigint, 'Different source template untouched');
 
 -- ============================================================================
--- TEST 55: _is_final_state=true does NOT remove different-source templates
+-- _is_final_state=true cascades to template actions
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id          bigint := current_setting('test_ef.user_id')::bigint;
-    __correlation_id   text   := current_setting('test_ef.correlation_id');
-    __count_other      int;
-BEGIN
-    RAISE NOTICE 'TEST 55: ensure_invitation_templates - final_state does NOT remove different source';
-
-    -- Create a template with a different source
-    PERFORM auth.ensure_invitation_templates(
-        'test_ef', __user_id, __correlation_id,
-        '[{"code": "other_src_tmpl", "title": "Other Source"}]'::jsonb,
-        1,
-        'other_tmpl_source'
-    );
-
-    -- Run final state for 'fs_tmpl_test' source
-    PERFORM auth.ensure_invitation_templates(
-        'test_ef', __user_id, __correlation_id,
-        '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb,
-        1,
-        'fs_tmpl_test',
-        true
-    );
-
-    SELECT count(*) INTO __count_other
-    FROM auth.invitation_template WHERE source = 'other_tmpl_source' AND tenant_id = 1;
-
-    IF __count_other = 1 THEN
-        RAISE NOTICE '  PASS: Different source template untouched (count=%)', __count_other;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Different source template affected (count=%)', __count_other;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 56: _is_final_state=true cascades to template actions
--- ============================================================================
-DO $$
-DECLARE
-    __user_id          bigint := current_setting('test_ef.user_id')::bigint;
-    __correlation_id   text   := current_setting('test_ef.correlation_id');
-    __doomed_id        int;
-    __action_count     int;
-    __tmpl_exists      boolean;
-BEGIN
-    RAISE NOTICE 'TEST 56: ensure_invitation_templates - final_state cascades to template actions';
-
-    -- Create a doomed template with actions
-    PERFORM auth.ensure_invitation_templates(
-        'test_ef', __user_id, __correlation_id,
+do $$
+declare
+    __doomed_id int;
+begin
+    -- a doomed template with actions
+    perform auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions',
         '[{
             "code": "fs_doomed_tmpl",
             "title": "Doomed Template",
@@ -170,40 +80,23 @@ BEGIN
                 {"action_type_code": "add_tenant_user", "phase_code": "on_accept", "sequence": 0},
                 {"action_type_code": "notify_inviter", "phase_code": "on_reject", "sequence": 0}
             ]
-        }]'::jsonb,
-        1,
-        'fs_tmpl_test'
-    );
+        }]'::jsonb, 1, 'fs_tmpl_test');
 
-    SELECT template_id INTO __doomed_id
-    FROM auth.invitation_template WHERE code = 'fs_doomed_tmpl' AND tenant_id = 1;
+    select template_id into __doomed_id
+    from auth.invitation_template where code = 'fs_doomed_tmpl' and tenant_id = 1;
 
-    -- Verify actions exist
-    SELECT count(*) INTO __action_count
-    FROM auth.invitation_template_action WHERE template_id = __doomed_id;
+    -- setup check, no case of its own
+    perform pg_temp.assert_eq((select count(*) from auth.invitation_template_action where template_id = __doomed_id)
+        , 2::bigint, 'Setup - 2 actions');
 
-    IF __action_count <> 2 THEN
-        RAISE EXCEPTION '  FAIL: Setup - expected 2 actions, got %', __action_count;
-    END IF;
+    -- the doomed template removed via final_state
+    perform auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+        , '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb, 1, 'fs_tmpl_test', true);
 
-    -- Remove doomed template via final_state
-    PERFORM auth.ensure_invitation_templates(
-        'test_ef', __user_id, __correlation_id,
-        '[{"code": "fs_tmpl_alpha", "title": "FS Alpha"}]'::jsonb,
-        1,
-        'fs_tmpl_test',
-        true
-    );
-
-    SELECT exists(SELECT 1 FROM auth.invitation_template WHERE template_id = __doomed_id)
-    INTO __tmpl_exists;
-
-    SELECT count(*) INTO __action_count
-    FROM auth.invitation_template_action WHERE template_id = __doomed_id;
-
-    IF NOT __tmpl_exists AND __action_count = 0 THEN
-        RAISE NOTICE '  PASS: Template and actions removed (tmpl=%, actions=%)', __tmpl_exists, __action_count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Cascade failed (tmpl=%, actions=%)', __tmpl_exists, __action_count;
-    END IF;
-END $$;
+    perform pg_temp.expect_eq(
+        jsonb_build_object(
+            'tmpl', exists(select 1 from auth.invitation_template where template_id = __doomed_id),
+            'actions', (select count(*) from auth.invitation_template_action where template_id = __doomed_id))
+        , '{"tmpl": false, "actions": 0}'::jsonb
+        , 'Template and actions removed');
+end $$;
