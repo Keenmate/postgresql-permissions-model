@@ -1,0 +1,163 @@
+TESTING
+=======
+
+CRITICAL: The runTests operation executes SQL-based database tests.
+Tests live in a tests/ directory relative to the working directory (override: DBTESTSDIR).
+runTests exits 1 when any test fails or errors (all three implementations).
+
+RUNNING TESTS
+-------------
+
+Bash:
+  ./debee.sh -o runTests
+  ./debee.sh -o runTests --test-filter connectivity
+
+PowerShell:
+  .\debee.ps1 -Operations runTests
+  .\debee.ps1 -Operations runTests -TestFilter connectivity
+
+Python:
+  python debee.py -o runTests
+  python debee.py -o runTests --test-filter connectivity
+
+TEST ORGANIZATION — TWO FORMS
+------------------------------
+
+1. FLAT TEST FILES: Single SQL files named test_*.sql
+   Each runs in its own psql session; helpers + default search_path are loaded first.
+
+2. SUITE DIRECTORIES: Directories named test_*/ with numbered SQL files
+   tests/
+   └── test_user_permissions/
+       ├── test.json              # Optional manifest
+       ├── 000_setup.sql          # Setup phase
+       ├── 001_grant_permissions.sql
+       ├── 002_verify_access.sql
+       └── 900_cleanup.sql
+
+Both forms are discovered automatically and can coexist. Folders not starting with test_
+(e.g. tests/shared/) are not discovered.
+
+SUITE FILE PHASES
+-----------------
+  000:      SETUP. In "transaction" isolation runs with ON_ERROR_STOP on together with shared
+            setup; an error = SETUP FAILED, tests do not run. Other modes: runs like a test.
+  001–899:  TESTS. Numeric order. continue_on_failure (default true) keeps running after a failure.
+  900–999:  CLEANUP. Runs if always_cleanup (default true) or nothing failed. Failures = warnings.
+
+SUITE MANIFEST (test.json) AND PROJECT DEFAULTS (tests.json)
+-------------------------------------------------------------
+tests/tests.json:
+{
+  "defaults": {
+    "isolation": "transaction",
+    "always_cleanup": true,
+    "continue_on_failure": true,
+    "search_path": "public, auth, helpers",
+    "setup": ["shared/documents.sql"],
+    "helpers": true
+  },
+  "order": ["test_connection.sql", "test_connectivity"]
+}
+
+Suite test.json may set the same keys plus name, description, inherit_setup.
+Resolution: built-in defaults -> tests.json defaults -> suite test.json.
+
+Fields:
+  name                 Display name. Default: folder name humanized
+  description          Shown in verbose output
+  isolation            "none" (default), "transaction", "database"
+  always_cleanup       Run 900-999 even after failure. Default: true
+  continue_on_failure  Keep running tests after a failure. Default: true
+                       false = stop at first failing statement (transaction) / file (none, database)
+  search_path          SET search_path = <value> first. Allowed chars: letters digits _ $ " , space
+  setup                Shared setup scripts, relative to tests/. Suite list is APPENDED to defaults list
+  inherit_setup        false = drop the defaults setup list for this suite. Default: true
+  helpers              Load the pg_temp helper library. Default: true
+Unknown keys -> warning "Unknown key(s) in <file>: ...".
+Flat files use defaults search_path + helpers only (never shared setup).
+
+ISOLATION MODES
+---------------
+"none" (default): each SQL file runs in its own psql session; changes persist.
+
+"transaction":
+  - Shared setup + 000_* + tests in one BEGIN ... ROLLBACK psql session
+  - Setup phase: ON_ERROR_STOP on
+  - Test phase (continue_on_failure): ON_ERROR_STOP off + ON_ERROR_ROLLBACK on
+    -> every statement has an implicit savepoint; a failing DO block is rolled back alone,
+       the next one still runs; every failure is counted
+  - Session state (set_config, pg_temp objects) shared by all suite files
+  - Markers: >>>DEBEE_FILE: name<<< and >>>DEBEE_PHASE: tests<<<
+  - Cleanup files run individually after the rollback
+  - Wrapper file in the system temp dir, removed afterwards
+
+"database":
+  - recreateDatabase (+ restoreDatabase if DBBACKUPFILE) before the suite
+  - Then files run individually (same as "none")
+
+HELPER LIBRARY (pg_temp, PostgreSQL 13+)
+----------------------------------------
+Created before every suite / flat file unless helpers=false. Always call schema-qualified.
+On PG < 13: "debee: test helpers need PostgreSQL 13+, not loaded".
+
+  pg_temp.assert_eq(actual, expected, msg)      IS DISTINCT FROM, null-safe, anycompatible
+  pg_temp.assert_ne(actual, unexpected, msg)
+  pg_temp.assert_true(cond, msg) / assert_false  null fails both
+  pg_temp.assert_null(v, msg) / assert_not_null
+  pg_temp.assert_count(sql, expected, msg)      select count(*) from (<sql>)
+  pg_temp.assert_raises(sql, sqlstate, msg)     sqlstate null = any error; FAIL raised outside
+                                                the handler, so P0001 test failures are never swallowed
+  pg_temp.assert_not_raises(sql, msg)
+  pg_temp.fail(msg) / pass(msg) / skip(msg)
+  pg_temp.ctx_set(key, value)                   session setting debee_ctx.<key>
+  pg_temp.ctx_get(key) -> text, ctx_int, ctx_bigint, ctx_bool, ctx_date, ctx_jsonb
+                                                FAIL if key never set
+Failure message format: "  FAIL: <msg> (expected X, got Y)".
+The helper SQL is embedded byte-identical in all three scripts (DEBEE_TEST_HELPERS_SQL).
+
+RESULT DETECTION
+----------------
+Per output line, at most one result, whole words only:
+  FAIL   line has word FAIL
+  ERROR  line has "ERROR:" but no FAIL (SQL error that is not an assertion)
+  SKIP   line has word SKIP
+  PASS   line has word PASS
+Ignored: psql:file:line: prefix; CONTEXT:/QUERY:/STATEMENT:/HINT:/LINE n:/SQL statement "/
+SQL function "/PL/pgSQL function /caret lines (they echo SQL source).
+PASSWORD, BYPASS, FAILED do not count. SELECT result rows with "PASS: ..." count.
+Item passes: no FAIL, no ERROR, psql exit 0.
+Summary: PASSED / FAILED / SKIPPED (if >0) / ERRORS (if >0) / Total / Suites / Files.
+
+OUTPUT MODES
+------------
+Default SILENT: summary + FAIL/ERROR lines only. --test-verbose / -TestVerbose: everything.
+
+TEST FILTERING (1.3.0)
+----------------------
+--test-filter / -TestFilter: comma-separated terms, matched against flat file names (test_x.sql)
+and suite folder names (test_x). Default "all".
+  popup                     substring
+  test_popup_*              glob (* ? [...]), whole name, case-sensitive
+  test_personal_document    a term equal to a name selects only that item
+  @popups                   group from tests.json "groups" (entries are terms: globs, @groups, !)
+  test_popup_children/003   only matching 001-899 files of that suite; setup (shared + 000) and
+                            cleanup (900+) still run
+  !personal                 exclude; only exclusions = everything else
+tests.json: { "groups": { "popups": ["test_popup_*"], "all_but_popups": ["all", "!@popups"] } }
+Selected items keep the normal order. Term matching nothing -> warning
+"Test filter term matched nothing: <term>". Whole filter matching nothing, unknown @group, or a
+group including itself -> error, runTests exits 1. !suite/file is not supported (warning).
+
+INTERNAL FUNCTIONS
+------------------
+debee.py:   _tests_dir, _read_tests_config, _default_manifest, _read_test_manifest,
+            _apply_test_settings, _test_preamble, _run_test_wrapper, _invoke_test_sql_file,
+            _invoke_suite_transaction, _run_suite_files, _run_cleanup_files,
+            _invoke_suite_test, _invoke_flat_test, run_tests; classify_test_line (module)
+debee.sh / debee.ps1: same structure with shell naming.
+
+TESTING DEBEE ITSELF
+--------------------
+The sibling project ../debee-database runs scenario folders against all three implementations
+(python check.py / make check) and checks helper SQL + --llm parity. See its README.

@@ -1,0 +1,71 @@
+UPDATING DEBEE
+==============
+
+updateDebee updates debee itself in the current (project) folder from its GitHub releases.
+
+  .\debee.ps1 -Operations updateDebee [-ToVersion 1.5.0] [-Force] [-Yes]
+  ./debee.sh -o updateDebee [--to-version 1.5.0] [--force] [-y]
+  python debee.py -o updateDebee [--to-version 1.5.0] [--force] [-y]
+
+Steps: read the release (latest or --to-version X / vX, any release from 1.5.0 on, older allowed),
+download debee-X.Y.Z.zip, check its SHA-256 and every file against debee/manifest.json, list the files
+it adds / updates / removes, ask 'Type "yes"' (-y skips), stage the new files as *.debee-new, back up
+the old ones, swap them in, write debee/manifest.json. A failed swap puts the old files back. Runs on
+its own (not with other operations); DBPRODENVIRONMENT does not apply; --to-version / --force with
+other operations only warn. debee.sh needs Python 3 for it. The SHA-256 is an integrity check, not a
+signature.
+
+RELEASE LAYOUT (= project folder)
+---------------------------------
+debee.ps1 debee.sh debee.py extract-db-objects.py     project root, next to the migrations
+debee/manifest.json                                   files + SHA-256 + group
+debee/version_table_template.html
+debee/ai/  debee/docs/  debee/README.md  debee/CHANGELOG.md  debee/release-notes/  debee/examples/tests/
+
+SETTINGS (debee.env)
+--------------------
+DEBEESCRIPTS       ps1;sh;py - orchestrators to keep. Default: the ones in the folder (else the running one)
+DEBEEFEATURES      NAME:on|off;...  default all on, names case-insensitive, on/true/1/yes, off/false/0/no
+                     AI            debee/ai/
+                     VERSIONTABLE  extract-db-objects.py, debee/version_table_template.html;
+                                   off also makes prepareVersionTable fail
+                     DOCS          debee/README.md, CHANGELOG.md, docs/, release-notes/, examples/
+DEBEEUPDATECHECK   unset -> daily check on a terminal only; true -> also without one; false -> never
+DEBEEUPDATEURL     release source: URL with GitHub release paths or a local folder
+                   (latest/download/debee.json, download/vX/debee.json, download/vX/debee-X.zip)
+Unknown script / feature / NAME:value -> error, nothing changed.
+
+LOCAL CHANGES
+-------------
+debee/manifest.json = what the last update installed.
+  update of a file changed locally -> stop with the list; --force / -Force overwrites
+  copies of replaced / removed files -> .debee/backup/<installed version>-<yyyyMMddHHmmss>/
+  CRLF is read as LF when comparing (autocrlf checkouts are not "changed"); files install with LF
+  the running script in the remove list -> a warning, then it removes itself
+  removal (script dropped from DEBEESCRIPTS, feature off, file gone from the release): only unchanged
+    files; a changed one is "Left in place, changed locally"
+  files not in the manifest (user's own, pre-1.5.0 install) are never removed
+.debee/ ignores itself in git.
+
+UPDATE CHECK
+------------
+Only when stderr is a terminal (scripts, docker build, pipelines, agents: no request),
+at most once a day (.debee/update-check.json), one line:
+  debee 1.6.0 is available (you have 1.5.0), update with: .\debee.ps1 -Operations updateDebee
+Printed on stderr. 2-second network timeout, silent on failure, never installs. Skipped with
+-q/--silent, CI set (any value), DEBEEUPDATECHECK=false. DEBEEUPDATECHECK=true also checks
+without a terminal.
+Settings come from the env files of the run (-e NAME picks debee.NAME.env).
+
+FROM 1.4.x OR OLDER
+-------------------
+No updateDebee there. Once: unpack the whole 1.5.0 zip into the project (or copy the scripts,
+extract-db-objects.py and debee/), so debee/manifest.json exists; then set DEBEESCRIPTS /
+DEBEEFEATURES. Copy a customised debee/version_table_template.html first (the zip overwrites
+it; later updates stop on local changes instead). Leftovers of an
+old zip unpacked into the project (ai/, postgresql/, release-notes/, root README.md) are not used.
+Windows: a zip downloaded with a browser marks the unpacked files; debee.ps1 then fails with
+"is not digitally signed". Fix once: Get-ChildItem -Recurse | Unblock-File (updateDebee doesn't mark).
+
+Release source tree (DEBEEUPDATEURL, GitHub or a mirror / local folder):
+  latest/download/debee.json, download/vX/debee.json, download/vX/debee-X.zip

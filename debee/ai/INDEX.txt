@@ -1,0 +1,281 @@
+DOCUMENTATION INDEX
+===================
+
+Quick reference for finding documentation on specific topics.
+
+FILE OVERVIEW
+-------------
+overview.txt             - What debee is, philosophy, architecture, project structure
+configuration.txt        - Environment files, all env vars, local overrides
+operations.txt           - All operations, fullService flow, migration naming, ad-hoc scripts
+testing.txt              - Test runner, flat files, suites, isolation, defaults, helper library, result detection
+version-table.txt        - prepareVersionTable, output formats, extract-db-objects.py, HTML dashboard
+cross-platform.txt       - Three implementations, CLI flags for ps1/sh/py, platform compatibility
+updating.txt             - updateDebee, release layout, DEBEESCRIPTS / DEBEEFEATURES, update check
+
+KEYWORD INDEX
+=============
+
+A
+-
+Ad-hoc scripts → operations.txt, version-table.txt
+always_cleanup → testing.txt
+Architecture → overview.txt
+
+B
+-
+Backup → operations.txt, configuration.txt
+Bash → cross-platform.txt
+BEGIN/ROLLBACK → testing.txt
+
+C
+-
+CHANGELOG → overview.txt
+Cleanup phase → testing.txt
+CLI flags → cross-platform.txt
+Configuration → configuration.txt
+Cross-platform → cross-platform.txt, overview.txt
+CSV output → version-table.txt
+
+D
+-
+Database isolation → testing.txt
+DBADHOCDIRECTORY → configuration.txt, operations.txt, version-table.txt
+DBBACKUPFILE → configuration.txt, operations.txt
+DBBACKUPTYPE → configuration.txt, operations.txt
+DBCONNECTDB → configuration.txt
+DBCREATEONRESTORE → configuration.txt
+DBDESTDB → configuration.txt
+DBDIFFTOOL → configuration.txt, version-table.txt
+DBPGRESTOREFILE → configuration.txt
+DBPOSTUPDATESCRIPTS → configuration.txt, operations.txt
+DBPREUPDATESCRIPTS → configuration.txt, operations.txt
+DBPRODENVIRONMENT → configuration.txt, operations.txt
+DBPSQLFILE → configuration.txt
+DBRECREATESCRIPT → configuration.txt, operations.txt
+DBRESTOREJOBCOUNT → configuration.txt
+DBUPDATEENDNUMBER → configuration.txt, operations.txt
+DBUPDATESTARTNUMBER → configuration.txt, operations.txt
+DBVERSIONTABLEFILENAME → configuration.txt, version-table.txt
+DBVERSIONTABLEFORMATS → configuration.txt, version-table.txt
+DBVERSIONTABLEOUTPUTFOLDER → configuration.txt, version-table.txt
+debee.env → configuration.txt
+.debee.env → configuration.txt
+debee/ folder, debee/manifest.json (installed release) → updating.txt
+.debee/ folder (parse cache, update check, backups) → updating.txt, version-table.txt
+debee: directives (continues, continued-by, replaces, replaced-by, ignore) → version-table.txt
+DEBEEFEATURES → updating.txt, configuration.txt
+DEBEESCRIPTS → updating.txt, configuration.txt
+DEBEEUPDATECHECK → updating.txt, configuration.txt
+DEBEEUPDATEURL → updating.txt, configuration.txt
+Diff tool / comparing an object over time → version-table.txt
+
+E
+-
+Environment files → configuration.txt
+Environment overrides → configuration.txt
+execSql → operations.txt, cross-platform.txt
+extract-db-objects.py → version-table.txt (--list / --show / --diff, --versions, --changes, cache)
+
+F
+-
+File naming → operations.txt
+Filtering (tests) → testing.txt
+Filtering (HTML dashboard) → version-table.txt
+--force, -Force (updateDebee) → updating.txt, cross-platform.txt
+fullService → operations.txt
+
+H
+-
+HTML dashboard → version-table.txt
+Hotfix scripts → operations.txt
+
+I
+-
+Isolation modes → testing.txt
+
+J
+-
+JSON output → version-table.txt
+
+L
+-
+--llm → cross-platform.txt
+LLM reference → cross-platform.txt
+
+M
+-
+Main phase → testing.txt
+Manifest of a release (debee/manifest.json) → updating.txt
+Manifest of a test suite (test.json, tests.json) → testing.txt
+Markdown output → version-table.txt
+Migration files → operations.txt
+Migration range → operations.txt, configuration.txt
+
+N
+-
+Naming convention → operations.txt
+--no-color → cross-platform.txt
+
+O
+-
+Operations → operations.txt
+Orchestration → overview.txt
+
+P
+-
+PGHOST → configuration.txt
+PGPASSWORD → configuration.txt
+PGPORT → configuration.txt
+PGUSER → configuration.txt
+Philosophy → overview.txt
+postUpdateScripts → operations.txt
+PowerShell → cross-platform.txt
+preUpdateScripts → operations.txt
+prepareVersionTable → version-table.txt
+Production confirmation → operations.txt, configuration.txt
+Project structure → overview.txt
+psql → operations.txt, configuration.txt
+pg_restore → operations.txt, configuration.txt
+Python → cross-platform.txt
+
+R
+-
+Release zip layout → updating.txt
+recreateDatabase → operations.txt
+restoreDatabase → operations.txt
+runTests → testing.txt
+
+S
+-
+Shared setup → testing.txt
+start_version_update / stop_version_update → version-table.txt (versions)
+--silent, -q → cross-platform.txt, operations.txt
+Silent mode → operations.txt
+--sql → cross-platform.txt, operations.txt
+--sql-file → cross-platform.txt, operations.txt
+Suite directories → testing.txt
+
+T
+-
+test.json → testing.txt
+tests.json → testing.txt
+--test-filter → testing.txt, cross-platform.txt
+--to-version, -ToVersion → updating.txt, cross-platform.txt
+Test ordering → testing.txt
+--test-verbose → cross-platform.txt, testing.txt
+Transaction isolation → testing.txt
+
+U
+-
+updateDatabase → operations.txt
+updateDebee → updating.txt, operations.txt
+Update check (debee X is available) → updating.txt
+Upgrading debee → updating.txt
+
+V
+-
+--version, -V → cross-platform.txt
+Version flag → cross-platform.txt
+Versions (releases) of the database → version-table.txt
+Version table → version-table.txt
+version_table_template.html → version-table.txt
+
+Y
+-
+--yes, -y → operations.txt, cross-platform.txt
+
+COMMON QUESTIONS
+================
+
+Q: What is debee?
+A: → overview.txt
+
+Q: How do I configure debee?
+A: → configuration.txt
+
+Q: How do I run migrations?
+A: → operations.txt (updateDatabase)
+
+Q: How do I run all operations in sequence?
+A: → operations.txt (fullService)
+
+Q: What operations are available?
+A: → operations.txt
+
+Q: How do I run tests?
+A: → testing.txt
+
+Q: How do I isolate test suites?
+A: → testing.txt (isolation modes)
+
+Q: How do I generate database object documentation?
+A: → version-table.txt
+
+Q: Which orchestrator should I use (ps1/sh/py)?
+A: → cross-platform.txt
+
+Q: What CLI flags does each orchestrator accept?
+A: → cross-platform.txt
+
+Q: How do I handle emergency database fixes?
+A: → operations.txt (ad-hoc scripts)
+
+Q: How do I track ad-hoc changes in documentation?
+A: → version-table.txt
+
+Q: How do I compare a function between two versions / migrations?
+A: → version-table.txt (extract-db-objects.py --diff OBJECT --from v9 --to v23)
+
+Q: How do I update debee itself?
+A: → updating.txt (.\debee.ps1 -Operations updateDebee, ./debee.sh -o updateDebee)
+
+Q: How do I keep only some scripts or leave out the AI files / version table?
+A: → updating.txt (DEBEESCRIPTS=ps1, DEBEEFEATURES=AI:off;VERSIONTABLE:off)
+
+Q: How do I turn off the "debee X is available" line?
+A: → updating.txt (DEBEEUPDATECHECK=false; also off with -q, in CI and without a terminal)
+
+Q: I dropped a function and created it under a new name; how do I keep its history?
+A: → version-table.txt (-- debee:continued-by new_name on the DROP, or -- debee:continues
+   old_name on the CREATE; ALTER ... RENAME TO needs nothing)
+
+FEATURES BY CATEGORY
+====================
+
+GETTING STARTED
+- What debee is → overview.txt
+- Philosophy → overview.txt
+- Project structure → overview.txt
+- Configuration → configuration.txt
+
+OPERATIONS
+- All operations → operations.txt
+- fullService pipeline → operations.txt
+- Migration files → operations.txt
+- Ad-hoc scripts → operations.txt
+- execSql → operations.txt
+
+TESTING
+- Test runner → testing.txt
+- Flat test files → testing.txt
+- Suite directories → testing.txt
+- Isolation modes → testing.txt
+- Shared setup → testing.txt
+- Test ordering → testing.txt
+
+DOCUMENTATION GENERATION
+- Version table → version-table.txt
+- Output formats → version-table.txt
+- HTML dashboard → version-table.txt
+- Object tracking → version-table.txt
+
+UPDATING DEBEE
+- updateDebee, --to-version, --force → updating.txt
+- DEBEESCRIPTS, DEBEEFEATURES, DEBEEUPDATECHECK, DEBEEUPDATEURL → updating.txt, configuration.txt
+- Release zip layout, debee/manifest.json, .debee/backup → updating.txt
+
+CROSS-PLATFORM
+- Three implementations → cross-platform.txt
+- CLI reference → cross-platform.txt
+- Platform compatibility → cross-platform.txt

@@ -102,7 +102,7 @@ The system implements a hierarchical permission model with clear separation betw
   - Latest update file and line number
   - Complete update history across all migration files
   - Separation of migration vs ad-hoc updates
-- `extract-db-objects.py` - Python script to regenerate the tracking table
+- `extract-db-objects.py` - Python script (shipped with debee) to regenerate the tracking table: `--format markdown --output db-objects.md` / `--format json --output db-objects.json`. Also `--versions` (v2.x updates with titles), `--changes v2.N`, `--list OBJECT`, `--show OBJECT [--at P]`, `--diff OBJECT` (history of one object)
 - `db-objects.json` - JSON version for programmatic access
 
 **Usage**: When asked about any function like `auth.has_permission`, first check `db-objects.md` to see it's defined in `004_create_permissions.sql:1588` with 1 total update.
@@ -110,7 +110,7 @@ The system implements a hierarchical permission model with clear separation betw
 **Key Columns**:
 - **Last File**: The most recent file where the object was defined/modified
 - **Line**: The exact line number in that file where the current definition starts
-- **Migration Updates**: Chronological history of all changes (newest first)
+- **Migration Updates**: Chronological history of all changes (oldest first, latest at the bottom)
 - **Ad-hoc Updates**: Any updates from ad-hoc scripts (if DBADHOCDIRECTORY is set)
 
 ## Development Commands
@@ -358,7 +358,8 @@ Tests use debee's built-in `runTests` operation:
 # Run all tests
 ./debee.ps1 -Operations runTests
 
-# Run filtered tests (substring match on file/directory name)
+# Run filtered tests: comma-separated terms - name substring, glob (test_audit_*),
+# exact name, @group (tests/tests.json "groups"), suite/file, !exclude. Not a regex.
 ./debee.ps1 -Operations runTests -TestFilter provider
 ./debee.ps1 -Operations runTests -TestFilter cache
 ```

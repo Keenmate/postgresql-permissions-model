@@ -1,0 +1,121 @@
+OVERVIEW
+========
+
+CRITICAL: Debee is an ORCHESTRATOR, not a database tool
+- It contains ZERO SQL statements
+- It executes YOUR SQL scripts in order using psql and pg_restore
+- All database logic lives in external files you provide
+- Debee is a conductor, not a musician
+
+WHAT DEBEE IS
+-------------
+A cross-platform database migration orchestrator for PostgreSQL.
+Three implementations: PowerShell (debee.ps1), Bash (debee.sh), Python (debee.py).
+All three have identical functionality and interfaces.
+
+WHAT DEBEE DOES
+---------------
+- Reads configuration from .env files
+- Executes external SQL scripts in order
+- Calls PostgreSQL tools (psql, pg_restore)
+- Manages execution flow and error handling
+- Runs database tests
+- Generates database object documentation
+
+WHAT DEBEE DOES NOT DO
+----------------------
+- Create databases directly
+- Define table schemas
+- Contain SQL statements
+- Know your database structure
+
+ARCHITECTURE
+------------
+
+┌─────────────────┐
+│     debee.*      │  ← Orchestrator (ps1 / sh / py)
+└────────┬────────┘
+         │
+         ├── Reads: debee.env
+         ├── Calls: psql -f recreate_script.sql
+         ├── Calls: pg_restore backup.dump
+         ├── Calls: psql -f 001_init.sql
+         ├── Calls: psql -f 002_tables.sql
+         ├── Calls: psql -f 003_functions.sql
+         └── Calls: psql -f post_update.sql
+
+WHY THIS DESIGN
+---------------
+1. Separation of Concerns: Orchestration logic separate from database logic
+2. Flexibility: You control all SQL — debee just runs it
+3. Reusability: Same orchestrator works for any PostgreSQL project
+4. Transparency: All database changes in SQL files you can review
+5. Version Control: SQL files tracked separately from the tool
+
+PROJECT STRUCTURE
+-----------------
+Repository:
+debee/
+├── README.md                              # Root overview
+├── ai/                                    # AI context files (this folder)
+├── debee/version_table_template.html      # HTML dashboard template
+├── release-notes/                         # Upgrade guide per release
+└── postgresql/                            # PostgreSQL tools
+    ├── README.md                          # PostgreSQL overview & quick start
+    ├── CHANGELOG.md                       # Version history
+    ├── debee.ps1 / debee.sh / debee.py    # The orchestrators
+    ├── extract-db-objects.py              # Database object extractor
+    ├── tests/                             # Example runTests tests
+    └── docs/                              # configuration, operations, testing, version-table,
+                                           # cross-platform, updating
+
+Release zip (= a project folder, see updating.txt): the scripts and extract-db-objects.py in
+the root, everything else in debee/ (manifest.json, template, ai/, docs/, README, CHANGELOG,
+release-notes/, examples/tests/).
+
+EXAMPLE PROJECT USING DEBEE
+----------------------------
+my-project/
+├── debee.ps1                    # Orchestrator (from the release zip)
+├── extract-db-objects.py        # prepareVersionTable
+├── debee/                       # debee's own files (manifest, template, docs)
+├── .debee/                      # caches and update backups (ignores itself in git)
+├── debee.env                    # Configuration
+├── .debee.env                   # Local overrides (gitignored)
+├── 001_initial_schema.sql       # YOUR migrations, in the project root
+├── 002_add_users.sql
+├── 003_add_indexes.sql
+├── scripts/
+│   └── recreate_database.sql    # YOUR recreation logic
+├── backups/
+│   └── production.dump          # YOUR database backup
+├── hooks/
+│   ├── pre_update.sql           # YOUR pre-update logic
+│   └── post_update.sql          # YOUR post-update logic
+├── ad-hoc-scripts/
+│   └── hotfix_permissions.sql   # Emergency fixes
+└── tests/
+    ├── test_connection.sql      # Flat test file
+    └── test_permissions/        # Suite directory
+        ├── test.json
+        ├── 001_setup.sql
+        └── 900_cleanup.sql
+
+VERSION HISTORY
+---------------
+(full history: CHANGELOG.md; upgrade guides: release-notes/)
+- 1.0.x: three orchestrators, prepareVersionTable + HTML dashboard, ad-hoc scripts, runTests
+         suites; 1.0.2 silent mode, -V, production confirmation; 1.0.3-1.0.5 fixes
+- 1.1.0: --llm reference; 1.1.1-1.1.2 fixes (overload tracking in the report)
+- 1.2.0: test helper library (pg_temp asserts), migration errors stop the run, tests.json defaults
+- 1.3.0: test filter syntax (globs, exact names, @groups, suite/file, !exclusions)
+- 1.4.0: object history in extract-db-objects.py: --list / --show / --diff, versions,
+         renames and debee: directives, parse cache
+- 1.5.0: updateDebee self-update, DEBEESCRIPTS / DEBEEFEATURES, project-layout release zip
+
+DEPENDENCIES
+------------
+- PostgreSQL client tools (psql, pg_restore)
+- One of: PowerShell 5.1+, Bash 4.3+, or Python 3.7+
+- Python 3.7+ (for extract-db-objects.py, standard library only)
+- No external Python packages required

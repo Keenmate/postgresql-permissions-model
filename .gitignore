@@ -3,3 +3,6 @@
 .claude/settings.local.json
 .claude/*.local.*
 __pycache__
+
+# local debee settings (not loaded by debee, kept out of git)
+debee.local.env

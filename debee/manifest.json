@@ -1,0 +1,121 @@
+{
+  "version": "1.5.1",
+  "files": {
+    "debee.ps1": {
+      "sha256": "fc04d48aa9871c153f8e6721a46e99ede809a2c9734b4c6c4aaf33e782ed0413",
+      "group": "ps1"
+    },
+    "debee.sh": {
+      "sha256": "cb2141092dbd820f06f92ee8f705b89e5e844d5876c7e7b86bf5330b4f7cef82",
+      "group": "sh"
+    },
+    "debee.py": {
+      "sha256": "8056113859c20bfa5ca60152b9382b41fff2abec9aa96980c94657522643d7c9",
+      "group": "py"
+    },
+    "extract-db-objects.py": {
+      "sha256": "9e6f5c6514afb02ce1247e6516643e59565b41fc29cff07844bac43a611fc394",
+      "group": "VERSIONTABLE"
+    },
+    "debee/version_table_template.html": {
+      "sha256": "b4c1c69d3c2d380004c88edadfe59b80c0f06cfafe4fe2acda5e242858dc9dda",
+      "group": "VERSIONTABLE"
+    },
+    "debee/ai/INDEX.txt": {
+      "sha256": "7d0814b3648825eab582f74f719b02caba908c6ac10a7812ceb6bd2bcd060a56",
+      "group": "AI"
+    },
+    "debee/ai/configuration.txt": {
+      "sha256": "ffb99e06e4f27e7ce64387d66845b42d89ddbd251072f533c36db7e364af513e",
+      "group": "AI"
+    },
+    "debee/ai/cross-platform.txt": {
+      "sha256": "fa3a7f6745de13523677b216a6541d7778656e928adea208bc1a043929d42de9",
+      "group": "AI"
+    },
+    "debee/ai/operations.txt": {
+      "sha256": "7eb33560656ac3f55a3479f91b583d6129b6ade2b9959407a31828a665286f87",
+      "group": "AI"
+    },
+    "debee/ai/overview.txt": {
+      "sha256": "178450514da9aae8ea2bca7366474af1e36bca208afef01363d597227cd0b9b9",
+      "group": "AI"
+    },
+    "debee/ai/testing.txt": {
+      "sha256": "c7f89aba09dc4da80942e5a21332ed2bd0213637053105f76920ee0968dbf382",
+      "group": "AI"
+    },
+    "debee/ai/updating.txt": {
+      "sha256": "0273b3e0e608e0c2e44438b9245002d3e8314a79673de28e4a4460d0794351ee",
+      "group": "AI"
+    },
+    "debee/ai/version-table.txt": {
+      "sha256": "1207ad2edadeeba38712b608eb03cf55569a19c8f1f6ab5d6478eada30880f7d",
+      "group": "AI"
+    },
+    "debee/README.md": {
+      "sha256": "6af4c42666308bb027e1f62daf93f81c88bb6aebfadc6d417ae939f570d71e22",
+      "group": "DOCS"
+    },
+    "debee/CHANGELOG.md": {
+      "sha256": "7c9a4ddff9c7db5045fb5ac0074241c885522aa791bd9190d88868884853d0ba",
+      "group": "DOCS"
+    },
+    "debee/docs/configuration.md": {
+      "sha256": "01a137f16063b867b2f495cd2f2d8399398bfb432056d17da09b7118282b5621",
+      "group": "DOCS"
+    },
+    "debee/docs/cross-platform.md": {
+      "sha256": "85fbe2f7f7cad6c458a8ac65f93f9963ff26c4fa365c8c97c72ec195fa24835b",
+      "group": "DOCS"
+    },
+    "debee/docs/operations.md": {
+      "sha256": "10adf6d6f563b49c32253d01d2395a0040280ad8341f260f3f3b6799506477de",
+      "group": "DOCS"
+    },
+    "debee/docs/testing.md": {
+      "sha256": "6eeb19a15267c52ce5c02e143449d2c89c0866b25e491028b3ff5ee5bff50225",
+      "group": "DOCS"
+    },
+    "debee/docs/updating.md": {
+      "sha256": "dd083241b070c45af905d42ea5a8e28d73fe5efb0495b6a5a7443b8f0cc5412f",
+      "group": "DOCS"
+    },
+    "debee/docs/version-table.md": {
+      "sha256": "922ec0cd6dcb6d18a293554596433b56b43bc303e2f93da6e12b70f100e8fd88",
+      "group": "DOCS"
+    },
+    "debee/examples/tests/shared/.gitkeep": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "group": "DOCS"
+    },
+    "debee/examples/tests/test_connection.sql": {
+      "sha256": "b64eb9181f65f8b5b35ce3d7747ad409efc25a04f71baeb37057c15cf92dd19f",
+      "group": "DOCS"
+    },
+    "debee/examples/tests/test_connectivity/000_setup.sql": {
+      "sha256": "3d27ce52aad87e9afff96f441441cd1646dbaf8d240f2dd9237f3941498a0125",
+      "group": "DOCS"
+    },
+    "debee/examples/tests/test_connectivity/001_verify_connection.sql": {
+      "sha256": "5db6a9f08eadd9e03be6d87e45564b28216cb20a6b264d269872c71693fd89da",
+      "group": "DOCS"
+    },
+    "debee/examples/tests/test_connectivity/999_cleanup.sql": {
+      "sha256": "c0f8976cbdc1cf179921617b9370a3735dca5c3d0f89bde8e86a7d5586ff88cf",
+      "group": "DOCS"
+    },
+    "debee/examples/tests/test_connectivity/test.json": {
+      "sha256": "7a81f1cc93f63fd1bdf7d73f74caff332d1a36565f722b3bdc89b6ab674961df",
+      "group": "DOCS"
+    },
+    "debee/examples/tests/tests.json": {
+      "sha256": "91b04abeed6d269b098177b6d2b1f66cd5fd8d43e7fcbb95b79d58373e1ae900",
+      "group": "DOCS"
+    },
+    "debee/release-notes/1.5.1.md": {
+      "sha256": "388c2af6019fea43d83b14fe484d675e14906f94e426b97d2f4fa6f309514f42",
+      "group": "DOCS"
+    }
+  }
+}

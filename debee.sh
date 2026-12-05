@@ -3,7 +3,7 @@
 # Debee - PostgreSQL Migration Orchestrator (Bash Version)
 # Pure orchestration script - all database logic lives in external SQL files
 
-DEBEE_VERSION="1.1.0"
+DEBEE_VERSION="1.5.1"
 
 set -e  # Exit on error
 
@@ -16,8 +16,12 @@ SQL_FILE=""
 SQL_COMMAND=""
 TEST_FILTER="all"
 TEST_VERBOSE=false
+# runTests suite/file filters: suite name -> newline-separated file patterns
+declare -A _FILE_PATTERNS=()
 SILENT=false
 ASSUME_YES=false
+TO_VERSION=""
+FORCE=false
 
 # Color output
 RED='\033[0;31m'
@@ -116,7 +120,7 @@ get_files_by_numeric_prefix() {
     else
         range_text="${start_num} -> ${end_num}"
     fi
-    print_warning "Scripts to run: ${range_text}"
+    print_warning "Scripts to run: ${range_text}" >&2
 
     # Validate range
     if [[ $start_num -gt $end_num ]] && [[ $end_num -ne -1 ]]; then
@@ -132,6 +136,11 @@ get_files_by_numeric_prefix() {
             continue
         fi
 
+        if [[ ! "$file" =~ ^[0-9]{3}_.*\.[sS][qQ][lL]$ ]]; then
+            print_info "Skipping file (not matching pattern XXX_*.sql): $file" >&2
+            continue
+        fi
+
         # Extract numeric prefix
         prefix="${file:0:3}"
         prefix=$((10#$prefix))  # Convert to decimal (remove leading zeros)
@@ -139,12 +148,12 @@ get_files_by_numeric_prefix() {
         # Check if within range
         if { [[ $prefix -ge $start_num ]] || [[ $start_num -eq -1 ]]; } && \
            { [[ $prefix -le $end_num ]] || [[ $end_num -eq -1 ]]; }; then
-            print_info "File: $file is within the update range."
+            print_info "File: $file is within the update range." >&2
             matching_files+=("$file")
         fi
     done
 
-    print_info "Number of matching files: ${#matching_files[@]}"
+    print_info "Number of matching files: ${#matching_files[@]}" >&2
 
     # Return files (as string, separated by newlines)
     printf '%s\n' "${matching_files[@]}"
@@ -161,7 +170,7 @@ recreate_database() {
         return 1
     fi
 
-    $DBPSQLFILE -f "$DBRECREATESCRIPT"
+    $DBPSQLFILE -v ON_ERROR_STOP=1 -f "$DBRECREATESCRIPT"
 }
 
 # Restore database
@@ -187,7 +196,7 @@ restore_database() {
         "file")
             print_info "Restoring from file: $backup_filepath"
             set_current_database "$DBDESTDB"
-            $DBPSQLFILE -f "$backup_filepath"
+            $DBPSQLFILE -v ON_ERROR_STOP=1 -f "$backup_filepath"
             ;;
         "dir")
             print_info "Restoring from directory: $backup_filepath"
@@ -225,7 +234,7 @@ update_database_with_files() {
     for file in "$@"; do
         if [[ -f "$file" ]] && [[ -s "$file" ]]; then
             print_info ".. with file: $file"
-            $DBPSQLFILE -q -b -n --csv -f "$file"
+            $DBPSQLFILE -q -b -n --csv -v ON_ERROR_STOP=1 -f "$file"
         fi
     done
 }
@@ -311,6 +320,11 @@ run_post_update_scripts() {
 
 # Prepare version table
 prepare_version_table() {
+    if ! is_feature_enabled VERSIONTABLE; then
+        print_error "prepareVersionTable is turned off (DEBEEFEATURES=VERSIONTABLE:off)"
+        return 1
+    fi
+
     print_info "Preparing version table - extracting database objects"
 
     # Get configuration values
@@ -396,11 +410,12 @@ prepare_version_table() {
     elif command -v python &> /dev/null; then
         python_cmd="python"
     else
-        print_error "Python not found. Please install Python 3.6+"
+        print_error "Python not found. Please install Python 3.7+"
         return 1
     fi
 
     local generated_files=()
+    local -A warnings_shown=()
 
     # Generate each requested format
     for fmt in "${formats[@]}"; do
@@ -415,10 +430,20 @@ prepare_version_table() {
         print_info "Generating ${fmt^^} format: $output_file"
 
         local output
-        if ! output=$($python_cmd "extract-db-objects.py" --format "$fmt" --output "$output_file" 2>&1); then
+        # stderr only: the warnings, or the error when it fails
+        if ! output=$($python_cmd "extract-db-objects.py" --format "$fmt" --output "$output_file" 2>&1 >/dev/null); then
             print_error "Failed to generate $fmt: $output"
             return 1
         fi
+
+        # Renames and directives the extractor could not follow (mostly the same for every format)
+        local output_line
+        while IFS= read -r output_line; do
+            if [[ "$output_line" == "Warning: "* && -z "${warnings_shown[$output_line]:-}" ]]; then
+                warnings_shown[$output_line]=1
+                print_warning "${output_line#Warning: }"
+            fi
+        done <<< "$output"
 
         if [[ -f "$output_file" ]]; then
             print_success "Successfully generated $output_file"
@@ -448,7 +473,7 @@ exec_sql() {
 
     if [[ -n "$sql_file" ]]; then
         print_info "Executing SQL file: $sql_file"
-        $DBPSQLFILE -f "$sql_file"
+        $DBPSQLFILE -v ON_ERROR_STOP=1 -f "$sql_file"
     elif [[ -n "$sql_command" ]]; then
         print_info "Executing SQL command"
         $DBPSQLFILE -c "$sql_command"
@@ -458,318 +483,1227 @@ exec_sql() {
     fi
 }
 
-# Global variables for test result passing (bash convention)
-_TEST_RESULT_PASSED=true
-_TEST_RESULT_PASS_COUNT=0
-_TEST_RESULT_FAIL_COUNT=0
-_TEST_RESULT_ERROR=false
+# ----------------------------------------------------------------------------------------------
+# runTests
+# ----------------------------------------------------------------------------------------------
 
-# Read test manifest from suite directory
-read_test_manifest() {
-    local suite_dir="$1"
-    local folder_name
-    folder_name=$(basename "$suite_dir")
+# Test helper library, created in pg_temp before every test file / suite (PostgreSQL 13+).
+# Keep byte-identical with DEBEE_TEST_HELPERS_SQL in debee.py and debee.ps1.
+IFS= read -r -d '' DEBEE_TEST_HELPERS_SQL <<'DEBEE_HELPERS_EOF' || true
+-- debee test helpers (pg_temp, PostgreSQL 13+)
+create function pg_temp.fail(_msg text) returns void language plpgsql as $debee$
+begin
+	raise exception '  FAIL: %', _msg;
+end $debee$;
 
-    # Default name: humanize folder name (strip test_ prefix, title case words)
-    local display_name="$folder_name"
-    if [[ "$display_name" == test_* ]]; then
-        display_name="${display_name#test_}"
+create function pg_temp.pass(_msg text) returns void language plpgsql as $debee$
+begin
+	raise notice '  PASS: %', _msg;
+end $debee$;
+
+create function pg_temp.skip(_msg text) returns void language plpgsql as $debee$
+begin
+	raise notice '  SKIP: %', _msg;
+end $debee$;
+
+create function pg_temp.assert_eq(_actual anycompatible, _expected anycompatible, _msg text) returns void language plpgsql as $debee$
+begin
+	if _actual is distinct from _expected then
+		raise exception '  FAIL: % (expected %, got %)', _msg, coalesce(_expected::text, 'NULL'), coalesce(_actual::text, 'NULL');
+	end if;
+end $debee$;
+
+create function pg_temp.assert_ne(_actual anycompatible, _unexpected anycompatible, _msg text) returns void language plpgsql as $debee$
+begin
+	if _actual is not distinct from _unexpected then
+		raise exception '  FAIL: % (got %)', _msg, coalesce(_actual::text, 'NULL');
+	end if;
+end $debee$;
+
+create function pg_temp.assert_true(_condition boolean, _msg text) returns void language plpgsql as $debee$
+begin
+	if _condition is not true then
+		raise exception '  FAIL: % (got %)', _msg, coalesce(_condition::text, 'NULL');
+	end if;
+end $debee$;
+
+create function pg_temp.assert_false(_condition boolean, _msg text) returns void language plpgsql as $debee$
+begin
+	if _condition is not false then
+		raise exception '  FAIL: % (got %)', _msg, coalesce(_condition::text, 'NULL');
+	end if;
+end $debee$;
+
+create function pg_temp.assert_null(_value anycompatible, _msg text) returns void language plpgsql as $debee$
+begin
+	if _value is not null then
+		raise exception '  FAIL: % (expected NULL, got %)', _msg, _value::text;
+	end if;
+end $debee$;
+
+create function pg_temp.assert_not_null(_value anycompatible, _msg text) returns void language plpgsql as $debee$
+begin
+	if _value is null then
+		raise exception '  FAIL: % (got NULL)', _msg;
+	end if;
+end $debee$;
+
+create function pg_temp.assert_count(_sql text, _expected bigint, _msg text) returns void language plpgsql as $debee$
+declare
+	__count bigint;
+begin
+	execute format('select count(*) from (%s) __debee_count', _sql) into __count;
+	if __count is distinct from _expected then
+		raise exception '  FAIL: % (expected % rows, got %)', _msg, _expected, __count;
+	end if;
+end $debee$;
+
+-- _sqlstate null = any error. The FAIL is raised outside the inner block, so the expected-error
+-- handler can never swallow it.
+create function pg_temp.assert_raises(_sql text, _sqlstate text, _msg text) returns void language plpgsql as $debee$
+declare
+	__state   text;
+	__message text;
+begin
+	begin
+		execute _sql;
+	exception
+		when others then
+			get stacked diagnostics __state = returned_sqlstate, __message = message_text;
+	end;
+	if __state is null then
+		raise exception '  FAIL: % (expected sqlstate %, nothing raised)', _msg, coalesce(_sqlstate, 'any');
+	elsif _sqlstate is not null and __state <> _sqlstate then
+		raise exception '  FAIL: % (expected sqlstate %, got %: %)', _msg, _sqlstate, __state, __message;
+	end if;
+end $debee$;
+
+create function pg_temp.assert_not_raises(_sql text, _msg text) returns void language plpgsql as $debee$
+declare
+	__state   text;
+	__message text;
+begin
+	begin
+		execute _sql;
+	exception
+		when others then
+			get stacked diagnostics __state = returned_sqlstate, __message = message_text;
+	end;
+	if __state is not null then
+		raise exception '  FAIL: % (raised %: %)', _msg, __state, __message;
+	end if;
+end $debee$;
+
+-- Context between DO blocks: session settings debee_ctx.<key>, rolled back with the transaction
+create function pg_temp.ctx_set(_key text, _value anycompatible) returns void language plpgsql as $debee$
+begin
+	perform set_config('debee_ctx.' || _key, _value::text, false);
+end $debee$;
+
+create function pg_temp.ctx_get(_key text) returns text language plpgsql as $debee$
+declare
+	__value text := current_setting('debee_ctx.' || _key, true);
+begin
+	if __value is null then
+		raise exception '  FAIL: context key "%" is not set', _key;
+	end if;
+	return __value;
+end $debee$;
+
+create function pg_temp.ctx_int(_key text) returns int language sql as $debee$ select nullif(pg_temp.ctx_get(_key), '')::int $debee$;
+create function pg_temp.ctx_bigint(_key text) returns bigint language sql as $debee$ select nullif(pg_temp.ctx_get(_key), '')::bigint $debee$;
+create function pg_temp.ctx_bool(_key text) returns boolean language sql as $debee$ select nullif(pg_temp.ctx_get(_key), '')::boolean $debee$;
+create function pg_temp.ctx_date(_key text) returns date language sql as $debee$ select nullif(pg_temp.ctx_get(_key), '')::date $debee$;
+create function pg_temp.ctx_jsonb(_key text) returns jsonb language sql as $debee$ select nullif(pg_temp.ctx_get(_key), '')::jsonb $debee$;
+DEBEE_HELPERS_EOF
+DEBEE_TEST_HELPERS_SQL="${DEBEE_TEST_HELPERS_SQL%$'\n'}"
+
+# updateDebee and the daily update check (Python 3).
+# Keep byte-identical with DEBEE_UPDATER_PY in debee.py; debee.ps1 has the same steps natively.
+IFS= read -r -d '' DEBEE_UPDATER_PY <<'DEBEE_UPDATER_EOF' || true
+# debee updater: updateDebee and the update check (Python 3.7+, standard library only)
+# Keep byte-identical with DEBEE_UPDATER_PY in debee.py and debee.sh; debee.ps1 has the same steps.
+#   check  --current VERSION --command HINT
+#   update --current VERSION --running sh|py [--to-version X] [--yes] [--force] [--end-run [--silent]]
+# update exits 0 done, 1 failed, 3 aborted by the user (the caller adds no error line). With --end-run
+# it ends the debee run itself (closing line, exit 0 or 1): debee.sh execs into it.
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from collections import namedtuple
+from pathlib import Path
+
+DEFAULT_URL = "https://github.com/KeenMate/debee/releases"
+SCRIPT_FILES = {"ps1": "debee.ps1", "sh": "debee.sh", "py": "debee.py"}
+FEATURES = ("AI", "VERSIONTABLE", "DOCS")
+ON_VALUES = ("on", "true", "1", "yes")
+OFF_VALUES = ("off", "false", "0", "no")
+MANIFEST = "debee/manifest.json"
+STATE_DIR = Path(".debee")
+CHECK_FILE = STATE_DIR / "update-check.json"
+CHECK_INTERVAL = 24 * 60 * 60
+CHECK_TIMEOUT = 2
+DOWNLOAD_TIMEOUT = 60
+FIRST_RELEASE = "1.5.0"
+VERSION_PATTERN = re.compile(r"^[0-9A-Za-z._-]+$")
+ZIP_PATTERN = re.compile(r"^debee-[0-9A-Za-z._-]+\.zip$")
+SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
+EXIT_ABORTED = 3
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+UpdateAction = namedtuple("UpdateAction", "verb path")  # verb: add, update, remove
+KeptFile = namedtuple("KeptFile", "path reason")  # not removed, and why
+UpdatePlan = namedtuple("UpdatePlan", "actions conflicts kept")
+
+
+def format_colored(color, text):
+    return "\033[" + color + "m" + text + "\033[0m" if COLOR else text
+
+
+def print_error(message):
+    sys.stdout.flush()
+    print(format_colored("0;31", "Error: " + message), file=sys.stderr)
+
+
+def print_warning(message):
+    print(format_colored("1;33", "Warning: " + message))
+
+
+def print_kept_files(kept):
+    for kept_file in kept:
+        print("Left in place, " + kept_file.reason + ": " + kept_file.path)
+
+
+def get_release_source_url():
+    return os.environ.get("DEBEEUPDATEURL", "").strip() or DEFAULT_URL
+
+
+def get_version_key(version):
+    """Comparable key: 1.5 == 1.5.0, 1.5.0-rc1 < 1.5.0, anything unparsable is older than any version"""
+    core, _, suffix = version.partition("-")
+    try:
+        parts = [int(part) for part in core.split(".")]
+    except ValueError:
+        return (-1,)
+    parts += [0] * (3 - len(parts))
+    return tuple(parts) + (0 if suffix else 1,)
+
+
+def is_safe_path(path):
+    """A plain relative path inside the project folder"""
+    return (isinstance(path, str) and path != "" and not path.startswith(("/", "\\")) and ":" not in path
+            and ".." not in path.replace("\\", "/").split("/"))
+
+
+def fetch_release_file(base_url, path, timeout):
+    """A file of the release source: GitHub (or another http server) or a local folder"""
+    if base_url.lower().startswith(("http://", "https://")):
+        request = urllib.request.Request(base_url.rstrip("/") + "/" + path, headers={"User-Agent": "debee"})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+    return (Path(base_url) / path).read_bytes()
+
+
+def fetch_release(base_url, version, timeout):
+    """The release description debee.json ({version, zip, sha256}) of a version, or of the latest release"""
+    path = "download/v" + version + "/debee.json" if version else "latest/download/debee.json"
+    release = json.loads(fetch_release_file(base_url, path, timeout).decode("utf-8"))
+    if (not isinstance(release, dict)
+            or not all(isinstance(release.get(key), str) for key in ("version", "zip", "sha256"))
+            or not VERSION_PATTERN.match(release["version"]) or not ZIP_PATTERN.match(release["zip"])
+            or not SHA256_PATTERN.match(release["sha256"])):
+        raise ValueError(path + " is not a debee release description")
+    return release
+
+
+def parse_setting_list(value):
+    """'a; b,c' -> ['a', 'b', 'c']"""
+    return [item.strip() for item in value.replace(",", ";").split(";") if item.strip()]
+
+
+def get_selected_scripts(running):
+    """DEBEESCRIPTS as groups (ps1, sh, py); default the scripts in the folder, else the running one"""
+    value = os.environ.get("DEBEESCRIPTS", "").strip()
+    if not value:
+        present = {group for group, name in SCRIPT_FILES.items() if Path(name).is_file()}
+        return present or {running}
+    scripts = set()
+    for item in parse_setting_list(value):
+        group = item.lower().lstrip(".")
+        if group not in SCRIPT_FILES:
+            raise ValueError("DEBEESCRIPTS: unknown script '" + item + "' (use ps1, sh, py)")
+        scripts.add(group)
+    return scripts
+
+
+def get_enabled_features():
+    """DEBEEFEATURES (NAME:on|off;...) as the set of features that are on; a mistake raises"""
+    features = set(FEATURES)
+    for item in parse_setting_list(os.environ.get("DEBEEFEATURES", "")):
+        written, _, state = item.partition(":")
+        name, state = written.strip().upper(), state.strip().lower()
+        if name not in FEATURES:
+            raise ValueError("DEBEEFEATURES: unknown feature '" + written.strip() + "' (use AI, VERSIONTABLE, DOCS)")
+        if state in ON_VALUES:
+            features.add(name)
+        elif state in OFF_VALUES:
+            features.discard(name)
+        else:
+            raise ValueError("DEBEEFEATURES: '" + item + "' must be NAME:on or NAME:off")
+    return features
+
+
+def get_sha256(path):
+    """SHA-256 with CRLF read as LF, so a checkout with Windows line endings matches the release"""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def get_installed_manifest(path):
+    """(version, files) of the installed debee/manifest.json; entries with unsafe paths are ignored"""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        version, files = data.get("version", ""), data.get("files", {})
+        if not isinstance(version, str) or not isinstance(files, dict):
+            return "", {}
+        return version, {file_path: entry for file_path, entry in files.items()
+                         if is_safe_path(file_path) and isinstance(entry, dict)}
+    except (OSError, ValueError, AttributeError):
+        return "", {}
+
+
+def get_release_manifest(source_root):
+    """files of the release's debee/manifest.json, each checked against the extracted zip"""
+    manifest_path = source_root / MANIFEST
+    if not manifest_path.is_file():
+        raise ValueError("no " + MANIFEST)
+    try:
+        files = json.loads(manifest_path.read_text(encoding="utf-8")).get("files")
+    except (ValueError, AttributeError):
+        files = None
+    if not isinstance(files, dict) or not files:
+        raise ValueError("no files in " + MANIFEST)
+    for path, entry in files.items():
+        if not is_safe_path(path) or path == MANIFEST:
+            raise ValueError("unsafe path in " + MANIFEST + ": " + path)
+        source = source_root / path
+        if not isinstance(entry, dict) or not source.is_file() or get_sha256(source) != entry.get("sha256"):
+            raise ValueError(path + " does not match the release manifest")
+    return files
+
+
+def save_manifest(source_root):
+    Path(MANIFEST).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(str(source_root / MANIFEST), MANIFEST)
+
+
+def ensure_state_dir():
+    STATE_DIR.mkdir(exist_ok=True)
+    ignore = STATE_DIR / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n", encoding="utf-8")  # the folder ignores itself
+
+
+def run_update_check(current, command):
+    """At most once a day: one line on stderr when a newer release exists. Never fails the run."""
+    if os.environ.get("DEBEEUPDATECHECK", "").strip().lower() in OFF_VALUES or os.environ.get("CI"):
+        return 0
+    base_url = get_release_source_url()
+    try:
+        state = json.loads(CHECK_FILE.read_text(encoding="utf-8"))
+        is_fresh = state.get("url") == base_url and 0 <= time.time() - float(state.get("checked", 0)) < CHECK_INTERVAL
+        latest = state.get("latest") or ""
+    except (OSError, ValueError, TypeError, AttributeError):
+        is_fresh, latest = False, ""
+    if not is_fresh:
+        try:
+            latest = fetch_release(base_url, None, CHECK_TIMEOUT)["version"]
+        except Exception:  # offline, blocked, a bad answer: the check stays silent
+            latest = ""
+        try:
+            ensure_state_dir()
+            state = {"url": base_url, "checked": int(time.time()), "latest": latest}
+            CHECK_FILE.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")  # as debee.ps1 writes it
+        except OSError:
+            pass
+    if isinstance(latest, str) and latest and get_version_key(latest) > get_version_key(current):
+        sys.stdout.flush()
+        print(format_colored("1;33", "debee " + latest + " is available (you have " + current + "), update with: "
+                             + command), file=sys.stderr)
+    return 0
+
+
+def extract_release(archive_bytes, folder):
+    archive_path = Path(folder) / "release.zip"
+    archive_path.write_bytes(archive_bytes)
+    root = Path(folder) / "release"
+    with zipfile.ZipFile(str(archive_path)) as archive:
+        for name in archive.namelist():
+            if not is_safe_path(name):
+                raise ValueError("unsafe path in the release zip: " + name)
+        archive.extractall(str(root))
+    return root
+
+
+def get_update_plan(new_files, old_files, wanted):
+    """What to add, update and remove; local changes in the way (conflicts); files left alone and why"""
+    actions, conflicts, kept = [], [], []
+    for path in sorted(wanted):
+        target = Path(path)
+        if not target.is_file():
+            actions.append(UpdateAction("add", path))
+            continue
+        current = get_sha256(target)
+        if current == new_files[path]["sha256"]:
+            continue
+        installed = old_files.get(path, {}).get("sha256")
+        if installed and current != installed:
+            conflicts.append(path)
+        actions.append(UpdateAction("update", path))
+    for path in sorted((set(old_files) | set(new_files)) - wanted):
+        target = Path(path)
+        if not target.is_file():
+            continue
+        installed = old_files.get(path, {}).get("sha256")
+        if not installed:
+            kept.append(KeptFile(path, "not installed by updateDebee"))
+        elif get_sha256(target) in (installed, new_files.get(path, {}).get("sha256")):
+            actions.append(UpdateAction("remove", path))
+        else:
+            kept.append(KeptFile(path, "changed locally"))
+    return UpdatePlan(actions, conflicts, kept)
+
+
+def delete_empty_folders(path):
+    folder = Path(path).parent
+    while folder.parts and folder.parts[0] == "debee" and folder.is_dir() and not any(folder.iterdir()):
+        folder.rmdir()
+        folder = folder.parent
+
+
+def get_staged_path(path):
+    return Path(path).with_name(Path(path).name + ".debee-new")
+
+
+def delete_staged_files(steps):
+    for step in steps:
+        if step.verb != "remove" and get_staged_path(step.path).exists():
+            get_staged_path(step.path).unlink()
+
+
+def process_update_actions(actions, source_root, backup_dir):
+    """Stage every new file and back up every replaced one, then swap them in; on an error undo what was done"""
+    steps = actions + [UpdateAction("update" if Path(MANIFEST).is_file() else "add", MANIFEST)]
+    try:
+        for step in steps:
+            target = Path(step.path)
+            if step.verb != "add" and target.is_file():
+                copy = backup_dir / step.path
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(str(target), str(copy))
+            if step.verb != "remove":
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(str(source_root / step.path), str(get_staged_path(step.path)))
+                if step.path.endswith(".sh"):
+                    os.chmod(str(get_staged_path(step.path)), 0o755)
+    except OSError:
+        delete_staged_files(steps)
+        raise
+    done = []
+    try:
+        for step in steps:
+            if step.verb == "remove":
+                Path(step.path).unlink()
+                delete_empty_folders(step.path)
+            else:
+                os.replace(str(get_staged_path(step.path)), step.path)  # a running debee.sh keeps reading the old file
+            done.append(step)
+    except OSError as error:
+        try:
+            for step in reversed(done):
+                if step.verb == "add":
+                    Path(step.path).unlink()
+                    delete_empty_folders(step.path)
+                else:
+                    Path(step.path).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(str(backup_dir / step.path), step.path)
+            delete_staged_files(steps)
+        except OSError as undo_error:
+            raise OSError(str(error) + "; undoing it failed too (" + str(undo_error) + "), copies of the replaced files"
+                          + " are in " + backup_dir.as_posix())
+        raise OSError(str(error) + "; nothing was changed")
+
+
+def confirm_update():
+    try:
+        answer = input('Type "yes" to update (anything else aborts): ')
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() == "yes"
+
+
+def update_debee(current, running, to_version, assume_yes, force):
+    """updateDebee: install a release in the current folder"""
+    base_url = get_release_source_url()
+    to_version = to_version.strip()
+    if to_version[:1] in ("v", "V"):
+        to_version = to_version[1:]
+    try:
+        scripts = get_selected_scripts(running)
+        features = get_enabled_features()
+    except ValueError as error:
+        print_error(str(error))
+        return 1
+    try:
+        release = fetch_release(base_url, to_version or None, DOWNLOAD_TIMEOUT)
+    except Exception as error:  # any download or format problem ends the update with its message
+        if to_version:
+            print_error("cannot read the release " + to_version + " from " + base_url + ": " + str(error)
+                        + " (updateDebee installs releases from " + FIRST_RELEASE + " on)")
+        else:
+            print_error("cannot read the release from " + base_url + ": " + str(error))
+        return 1
+    version = release["version"]
+    if not to_version and get_version_key(version) < get_version_key(current):
+        print("debee " + current + " is newer than the latest release " + version + ", nothing to update")
+        return 0
+
+    with tempfile.TemporaryDirectory(prefix="debee-update-") as folder:
+        try:
+            archive = fetch_release_file(base_url, "download/v" + version + "/" + release["zip"], DOWNLOAD_TIMEOUT)
+        except Exception as error:
+            print_error("cannot download " + release["zip"] + ": " + str(error))
+            return 1
+        if hashlib.sha256(archive).hexdigest() != release["sha256"].lower():
+            print_error(release["zip"] + ": SHA-256 does not match the release, nothing was changed")
+            return 1
+        try:
+            source_root = extract_release(archive, folder)
+            new_files = get_release_manifest(source_root)
+        except Exception as error:  # a broken zip raises zipfile, OS and value errors alike
+            print_error(release["zip"] + ": " + str(error))
+            return 1
+
+        installed_version, old_files = get_installed_manifest(MANIFEST)
+        installed_version = installed_version if VERSION_PATTERN.match(installed_version) else current
+        wanted = {path for path, entry in new_files.items() if entry.get("group") in scripts | features}
+        try:
+            plan = get_update_plan(new_files, old_files, wanted)
+        except OSError as error:
+            print_error("cannot compare the files in this folder: " + str(error))
+            return 1
+
+        if not plan.actions:
+            if installed_version != version:
+                try:
+                    save_manifest(source_root)
+                except OSError as error:
+                    print_error("cannot write " + MANIFEST + ": " + str(error))
+                    return 1
+            print("debee " + version + " is installed, nothing to update")
+            print_kept_files(plan.kept)
+            return 0
+
+        if installed_version != version:
+            print("debee " + installed_version + " -> " + version)
+        else:
+            print("debee " + version)
+        for action in plan.actions:
+            print("  " + action.verb.ljust(7) + " " + action.path)
+        print_kept_files(plan.kept)
+        if UpdateAction("remove", SCRIPT_FILES[running]) in plan.actions:
+            print_warning(SCRIPT_FILES[running] + " removes itself (" + running + " is not in DEBEESCRIPTS)")
+        backup_dir = STATE_DIR / "backup" / (installed_version + "-" + time.strftime("%Y%m%d%H%M%S"))
+        if plan.conflicts and not force:
+            print_error("changed locally since the last update: " + ", ".join(plan.conflicts)
+                        + ". Run again with --force to overwrite them (copies go to "
+                        + backup_dir.as_posix() + ")")
+            return 1
+
+        if not assume_yes and not confirm_update():
+            print_error("Update aborted by user.")
+            return EXIT_ABORTED
+
+        try:
+            ensure_state_dir()
+            process_update_actions(plan.actions, source_root, backup_dir)
+        except OSError as error:
+            print_error("update failed: " + str(error))
+            return 1
+
+    count = str(len(plan.actions)) + (" file" if len(plan.actions) == 1 else " files")
+    print(format_colored("0;32", "Updated debee to " + version + " (" + count + ")"))
+    if any(action.verb != "add" for action in plan.actions):
+        print("Copies of the replaced files: " + backup_dir.as_posix())
+    notes = Path("debee/release-notes/" + version + ".md")
+    if notes.is_file():
+        print("Release notes: " + notes.as_posix())
+    return 0
+
+
+def end_run_with_update(exit_code, silent):
+    """The end of a debee run whose only operation was updateDebee: its closing line and exit code"""
+    if exit_code == 0:
+        if not silent:
+            print(format_colored("0;32", "All operations completed successfully!"))
+        return 0
+    if exit_code != EXIT_ABORTED:
+        print_error("Operation failed: updateDebee")
+    return 1
+
+
+def parse_arguments(argv):
+    parser = argparse.ArgumentParser(prog="debee-updater")
+    modes = parser.add_subparsers(dest="mode")
+    modes.required = True
+    check = modes.add_parser("check")
+    check.add_argument("--current", required=True)
+    check.add_argument("--command", required=True)
+    update = modes.add_parser("update")
+    update.add_argument("--current", required=True)
+    update.add_argument("--running", required=True, choices=sorted(SCRIPT_FILES))
+    update.add_argument("--to-version", default="")
+    update.add_argument("--yes", action="store_true")
+    update.add_argument("--force", action="store_true")
+    update.add_argument("--end-run", action="store_true")
+    update.add_argument("--silent", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    arguments = parse_arguments(argv)
+    if arguments.mode == "check":
+        return run_update_check(arguments.current, arguments.command)
+    exit_code = update_debee(arguments.current, arguments.running, arguments.to_version, arguments.yes,
+                             arguments.force)
+    return end_run_with_update(exit_code, arguments.silent) if arguments.end_run else exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+DEBEE_UPDATER_EOF
+UPDATE_COMMAND_HINT="./debee.sh -o updateDebee"
+
+# Run DEBEE_UPDATER_PY; without Python the check is skipped and updateDebee fails
+run_debee_updater() {
+    local python_cmd
+    python_cmd=$(_debee_python)
+    if ! command -v "$python_cmd" &> /dev/null; then
+        [[ "$1" == "check" ]] && return 0
+        print_error "updateDebee needs Python 3 (python3 or python on PATH)"
+        return 1
     fi
-    # Title case: replace underscores with spaces, capitalize each word
-    display_name=$(echo "$display_name" | tr '_' ' ' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) tolower(substr($i,2))}1')
+    export PYTHONIOENCODING=utf-8
+    if [[ " $* " == *" --end-run "* ]]; then
+        # Bash keeps debee.sh open while it runs and Windows does not let the updater replace an open
+        # file, so the updater takes over the process and ends the run itself
+        exec "$python_cmd" -c "$DEBEE_UPDATER_PY" "$@"
+    fi
+    "$python_cmd" -c "$DEBEE_UPDATER_PY" "$@"
+}
 
-    _MANIFEST_NAME="$display_name"
-    _MANIFEST_DESCRIPTION=""
-    _MANIFEST_ALWAYS_CLEANUP=true
-    _MANIFEST_ISOLATION="none"
-    _MANIFEST_SETUP=()
+# False when .debee/update-check.json is younger than a day, is for this source and names no newer
+# release: the updater would only read it, so Python is not started
+update_check_due() {
+    local check_file=".debee/update-check.json" url latest
+    [[ -f "$check_file" && -n $(find "$check_file" -mmin -1440 2>/dev/null) ]] || return 0
+    url=$(sed -n 's/.*"url": *"\([^"]*\)".*/\1/p' "$check_file")
+    latest=$(sed -n 's/.*"latest": *"\([^"]*\)".*/\1/p' "$check_file")
+    [[ "$url" != "${DEBEEUPDATEURL:-https://github.com/KeenMate/debee/releases}" ]] && return 0
+    [[ -n "$latest" && "$latest" != "$DEBEE_VERSION" ]]
+}
 
-    local manifest_file="$suite_dir/test.json"
-    if [[ -f "$manifest_file" ]]; then
-        # Use python3 one-liner to parse JSON (python already required by project)
-        local json_data
-        if json_data=$(python3 -c "
-import json, sys
-with open('$manifest_file') as f:
-    d = json.load(f)
-print(d.get('name', ''))
-print(d.get('description', ''))
-print(d.get('always_cleanup', True))
-iso = d.get('isolation', 'none')
-if iso not in ('none', 'transaction', 'database'):
-    print('WARNING_UNKNOWN_ISOLATION:' + iso, file=sys.stderr)
-    iso = 'none'
-print(iso)
-setup = d.get('setup', [])
-if isinstance(setup, list):
-    print('|'.join(setup))
-else:
-    print('')
-" 2>/dev/null); then
-            local name desc cleanup isolation setup_str
-            name=$(echo "$json_data" | sed -n '1p')
-            desc=$(echo "$json_data" | sed -n '2p')
-            cleanup=$(echo "$json_data" | sed -n '3p')
-            isolation=$(echo "$json_data" | sed -n '4p')
-            setup_str=$(echo "$json_data" | sed -n '5p')
-            [[ -n "$name" ]] && _MANIFEST_NAME="$name"
-            [[ -n "$desc" ]] && _MANIFEST_DESCRIPTION="$desc"
-            if [[ "$cleanup" == "False" || "$cleanup" == "false" ]]; then
-                _MANIFEST_ALWAYS_CLEANUP=false
-            fi
-            [[ -n "$isolation" ]] && _MANIFEST_ISOLATION="$isolation"
-            if [[ -n "$setup_str" ]]; then
-                IFS='|' read -ra _MANIFEST_SETUP <<< "$setup_str"
-            fi
-        else
-            print_warning "Failed to read $manifest_file"
+# DEBEEFEATURES: NAME:on|off items separated by ; or , (updateDebee reports mistakes; here anything
+# but an off value keeps the feature on). Succeeds when the feature is on.
+is_feature_enabled() {
+    local name="$1" is_enabled=true item item_name item_state items=()
+    IFS=';,' read -ra items <<< "${DEBEEFEATURES:-}"
+    for item in "${items[@]}"; do
+        item_name="${item%%:*}"
+        item_state=""
+        [[ "$item" == *:* ]] && item_state="${item#*:}"
+        item_name="${item_name//[[:space:]]/}"
+        item_state="${item_state//[[:space:]]/}"
+        if [[ "${item_name^^}" == "$name" ]]; then
+            case "${item_state,,}" in
+                off|false|0|no) is_enabled=false ;;
+                *) is_enabled=true ;;
+            esac
         fi
+    done
+    [[ "$is_enabled" == true ]]
+}
+
+# runTests result detection: one result per line, whole words only (PASSWORD is not a PASS).
+# The psql:file:line: prefix is ignored, as are lines that echo SQL source on errors
+# (CONTEXT / QUERY / LINE n / SQL statement "..." / PL/pgSQL function ...).
+# Prints "<kind><TAB><line>" per input line; kind is P / F / S / E or - (no result).
+_DEBEE_CLASSIFY_AWK='
+{
+    sub(/\r$/, "")
+    line = $0
+    text = line
+    if (substr(text, 1, 5) == "psql:" && match(substr(text, 6), /:[0-9]+: /)) {
+        text = substr(text, 6 + RSTART + RLENGTH - 1)
+    }
+    kind = "-"
+    if (text ~ /^[ \t]*(CONTEXT:|QUERY:|STATEMENT:|HINT:|LINE [0-9]+:|SQL statement "|SQL function "|PL\/pgSQL function |\^)/) {
+        kind = "-"
+    } else if (text ~ /(^|[^A-Za-z])FAIL([^A-Za-z]|$)/) {
+        kind = "F"
+    } else if (index(text, "ERROR:") > 0) {
+        kind = "E"
+    } else if (text ~ /(^|[^A-Za-z])SKIP([^A-Za-z]|$)/) {
+        kind = "S"
+    } else if (text ~ /(^|[^A-Za-z])PASS([^A-Za-z]|$)/) {
+        kind = "P"
+    }
+    print kind "\t" line
+}'
+
+# Reads tests.json and suite test.json (python, as before). Modes:
+#   order <tests_dir>                 -> order names, one per line; W<TAB>warning lines
+#   manifest <tests_dir> <suite|->    -> K<TAB>key<TAB>value lines; W<TAB>warning lines
+#                                        ("-" = tests.json defaults only, used for flat files)
+_DEBEE_TESTS_JSON_PY='
+import json, os, re, sys
+DEFAULT_KEYS = {"isolation", "always_cleanup", "continue_on_failure", "search_path", "setup", "helpers"}
+MANIFEST_KEYS = DEFAULT_KEYS | {"name", "description", "inherit_setup"}
+SEARCH_PATH_VALID = re.compile(r"^[A-Za-z0-9_$\x22, ]+$")
+mode, tests_dir = sys.argv[1], sys.argv[2]
+def warn(msg):
+    print("W\t" + msg)
+def read_config(report):
+    path = os.path.join(tests_dir, "tests.json").replace(os.sep, "/")
+    if not os.path.isfile(path):
+        return [], {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            config = json.load(f)
+    except (ValueError, OSError) as e:
+        if report:
+            warn("Failed to read %s: %s" % (path, e))
+        return [], {}
+    defaults = config.get("defaults", {})
+    if not isinstance(defaults, dict):
+        if report:
+            warn("\x27defaults\x27 in %s must be an object, ignoring" % path)
+        defaults = {}
+    return config.get("order", []), defaults
+m = {"name": "", "description": "", "always_cleanup": True, "isolation": "none", "setup": [],
+     "continue_on_failure": True, "search_path": "", "helpers": True}
+def apply(data, source):
+    if "always_cleanup" in data:
+        m["always_cleanup"] = bool(data["always_cleanup"])
+    if "continue_on_failure" in data:
+        m["continue_on_failure"] = bool(data["continue_on_failure"])
+    if "helpers" in data:
+        m["helpers"] = bool(data["helpers"])
+    if "isolation" in data:
+        if data["isolation"] in ("none", "transaction", "database"):
+            m["isolation"] = data["isolation"]
+        else:
+            warn("Unknown isolation mode \x27%s\x27 in %s, using \x27%s\x27" % (data["isolation"], source, m["isolation"]))
+    if "search_path" in data:
+        value = str(data["search_path"] or "").strip()
+        if value and not SEARCH_PATH_VALID.match(value):
+            warn("Invalid search_path in %s, ignoring: %s" % (source, value))
+        else:
+            m["search_path"] = value
+    if "setup" in data:
+        if isinstance(data["setup"], list):
+            m["setup"] = m["setup"] + [str(s) for s in data["setup"]]
+        else:
+            warn("\x27setup\x27 in %s must be a list, ignoring" % source)
+    unknown = set(data) - MANIFEST_KEYS
+    if unknown:
+        warn("Unknown key(s) in %s: %s" % (source, ", ".join(sorted(unknown))))
+if mode == "select":
+    import fnmatch
+    path = os.path.join(tests_dir, "tests.json").replace(os.sep, "/")
+    groups = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                groups = json.load(f).get("groups", {})
+        except (ValueError, OSError):
+            groups = {}
+        if not isinstance(groups, dict) or \
+                not all(isinstance(v, list) and all(isinstance(t, str) for t in v) for v in groups.values()):
+            warn("\x27groups\x27 in %s must map names to lists of strings, ignoring" % path)
+            groups = {}
+    test_filter = sys.argv[3]
+    items = [a.split(":", 1) for a in sys.argv[4:]]
+    def err(msg):
+        print("E\t" + msg)
+    def expand(terms, stack):
+        out = []
+        for raw in terms:
+            term = raw.strip()
+            if not term:
+                continue
+            negated = term.startswith("!")
+            if negated:
+                term = term[1:].strip()
+            if term.startswith("@"):
+                name = term[1:]
+                if name not in groups:
+                    err("Unknown test group: @%s" % name)
+                    return None
+                if name in stack:
+                    err("Test group @%s includes itself: %s" % (name, " -> ".join("@" + g for g in stack + [name])))
+                    return None
+                inner = expand(groups[name], stack + [name])
+                if inner is None:
+                    return None
+                out += [(neg != negated, t, "@" + name) for neg, t, _ in inner]
+            else:
+                out.append((negated, term, term))
+        return out
+    def matches(name, pattern):
+        if any(c in pattern for c in "*?["):
+            return fnmatch.fnmatchcase(name, pattern)
+        return pattern in name
+    def match_items(pattern, kind=None):
+        candidates = [n for k, n in items if kind is None or k == kind]
+        exact = [n for n in candidates if n == pattern]
+        return exact or [n for n in candidates if matches(n, pattern)]
+    suite_file = re.compile(r"^(\d{3})_.*\.sql$", re.IGNORECASE)
+    def suite_files(name):
+        d = os.path.join(tests_dir, name)
+        return [f for f in sorted(os.listdir(d)) if os.path.isfile(os.path.join(d, f))
+                and suite_file.match(f) and 0 < int(f[:3]) < 900]
+    terms = expand(test_filter.split(","), [])
+    if terms is None:
+        sys.exit(0)
+    positives = [(t, o) for neg, t, o in terms if not neg]
+    negatives = [(t, o) for neg, t, o in terms if neg]
+    whole = set()
+    file_patterns = {}
+    unmatched = []
+    if not positives or any(t == "all" for t, _ in positives):
+        whole = {n for _, n in items}
+    for term, origin in positives:
+        if term == "all":
+            continue
+        matched = False
+        if "/" in term:
+            suite_pattern, file_pattern = term.split("/", 1)
+            for n in match_items(suite_pattern, "suite"):
+                if any(matches(f, file_pattern) for f in suite_files(n)):
+                    file_patterns.setdefault(n, []).append(file_pattern)
+                    matched = True
+        else:
+            for n in match_items(term):
+                whole.add(n)
+                matched = True
+        if not matched:
+            unmatched.append(term if origin == term else "%s (from %s)" % (term, origin))
+    excluded = set()
+    for term, origin in negatives:
+        if "/" in term:
+            warn("Excluding single suite files is not supported, ignoring: !%s" % term)
+            continue
+        hits = set(match_items(term))
+        if not hits:
+            unmatched.append("!" + term if origin == term else "!%s (from %s)" % (term, origin))
+        excluded |= hits
+    for term in unmatched:
+        warn("Test filter term matched nothing: " + term)
+    selected = [n for _, n in items if (n in whole or n in file_patterns) and n not in excluded]
+    if not selected:
+        err("No test items found matching filter: " + test_filter)
+    for n in selected:
+        print("S\t" + n)
+        if n not in whole:
+            for p in file_patterns[n]:
+                print("F\t%s\t%s" % (n, p))
+    sys.exit(0)
+if mode == "order":
+    order, _ = read_config(True)
+    for name in order:
+        print(name)
+    sys.exit(0)
+_, defaults = read_config(False)
+apply({k: v for k, v in defaults.items() if k in DEFAULT_KEYS}, "tests.json defaults")
+suite_dir = sys.argv[3]
+if suite_dir != "-":
+    folder = os.path.basename(suite_dir.rstrip("/"))
+    if folder.startswith("test_"):
+        folder = folder[5:]
+    m["name"] = folder.replace("_", " ").title()
+    manifest_file = suite_dir.rstrip("/") + "/test.json"
+    if os.path.isfile(manifest_file):
+        try:
+            with open(manifest_file, encoding="utf-8") as f:
+                data = json.load(f)
+            if "name" in data:
+                m["name"] = data["name"]
+            if "description" in data:
+                m["description"] = data["description"]
+            if data.get("inherit_setup", True) is False:
+                m["setup"] = []
+            apply(data, manifest_file)
+        except (ValueError, OSError) as e:
+            warn("Failed to read %s: %s" % (manifest_file, e))
+for key in ("name", "description", "isolation", "search_path"):
+    print("K\t%s\t%s" % (key, str(m[key]).replace("\n", " ")))
+for key in ("always_cleanup", "continue_on_failure", "helpers"):
+    print("K\t%s\t%s" % (key, "true" if m[key] else "false"))
+for s in m["setup"]:
+    print("K\tsetup\t" + s)
+'
+
+_debee_python() {
+    if command -v python3 &> /dev/null; then
+        echo "python3"
+    else
+        echo "python"
     fi
 }
 
-# Run a single SQL test file via psql, sets global _TEST_RESULT_* variables
+# Load a manifest into _M_* globals. $1 = suite dir, or "-" for the tests.json defaults (flat files)
+load_test_manifest() {
+    local suite_dir="$1"
+    local tests_dir
+    tests_dir=$(tests_dir_path)
+
+    _M_NAME=""
+    _M_DESCRIPTION=""
+    _M_ISOLATION="none"
+    _M_SEARCH_PATH=""
+    _M_ALWAYS_CLEANUP=true
+    _M_CONTINUE_ON_FAILURE=true
+    _M_HELPERS=true
+    _M_SETUP=()
+
+    local data
+    if ! data=$(PYTHONIOENCODING=utf-8 "$(_debee_python)" -c "$_DEBEE_TESTS_JSON_PY" manifest "$tests_dir" "$suite_dir" 2>&1); then
+        print_warning "Failed to read test settings for $suite_dir: $data"
+        return 0
+    fi
+    data="${data//$'\r'/}"
+
+    local tag key value
+    while IFS=$'\t' read -r tag key value; do
+        if [[ "$tag" == "W" ]]; then
+            # key holds the whole message when it contains no tab
+            print_warning "$key${value:+	$value}"
+        elif [[ "$tag" == "K" ]]; then
+            case "$key" in
+                name) _M_NAME="$value" ;;
+                description) _M_DESCRIPTION="$value" ;;
+                isolation) _M_ISOLATION="$value" ;;
+                search_path) _M_SEARCH_PATH="$value" ;;
+                always_cleanup) _M_ALWAYS_CLEANUP="$value" ;;
+                continue_on_failure) _M_CONTINUE_ON_FAILURE="$value" ;;
+                helpers) _M_HELPERS="$value" ;;
+                setup) _M_SETUP+=("$value") ;;
+            esac
+        fi
+    done <<< "$data"
+}
+
+# Folder with the tests: DBTESTSDIR, default tests
+tests_dir_path() {
+    echo "${DBTESTSDIR:-tests}"
+}
+
+# psql lines loading the helper library and setting search_path (uses _M_HELPERS, _M_SEARCH_PATH)
+write_test_preamble() {
+    echo "\\set QUIET on"
+    if [[ "$_M_HELPERS" == true ]]; then
+        echo "SELECT current_setting('server_version_num')::int >= 130000 AS debee_helpers_supported \\gset"
+        echo "\\if :debee_helpers_supported"
+        printf '%s\n' "$DEBEE_TEST_HELPERS_SQL"
+        echo "\\else"
+        echo "\\echo 'debee: test helpers need PostgreSQL 13+, not loaded'"
+        echo "\\endif"
+    fi
+    if [[ -n "$_M_SEARCH_PATH" ]]; then
+        echo "SET search_path = $_M_SEARCH_PATH;"
+    fi
+    echo "\\set QUIET off"
+}
+
+psql_include() {
+    local path="$1"
+    echo "\\i '${path//\'/\\\'}'"
+}
+
+# Run a wrapper file with psql; sets _WRAPPER_CODE and _WRAPPER_OUTPUT (CR stripped)
+run_test_wrapper() {
+    local wrapper="$1"
+    set +e
+    _WRAPPER_OUTPUT=$($DBPSQLFILE -X -f "$wrapper" 2>&1)
+    _WRAPPER_CODE=$?
+    set -e
+    _WRAPPER_OUTPUT="${_WRAPPER_OUTPUT//$'\r'/}"
+    rm -f "$wrapper"
+}
+
+# Classify output lines; sets _C_TAGGED and _C_PASS / _C_FAIL / _C_SKIP / _C_ERR
+classify_test_output() {
+    local output="$1"
+    if [[ -z "$output" ]]; then
+        _C_TAGGED=""
+        _C_PASS=0; _C_FAIL=0; _C_SKIP=0; _C_ERR=0
+        return 0
+    fi
+    _C_TAGGED=$(printf '%s\n' "$output" | awk "$_DEBEE_CLASSIFY_AWK")
+    read -r _C_PASS _C_FAIL _C_SKIP _C_ERR < <(printf '%s\n' "$_C_TAGGED" | awk -F'\t' \
+        '{c[$1]++} END {printf "%d %d %d %d\n", c["P"], c["F"], c["S"], c["E"]}')
+}
+
+# Verbose: every line, coloured. Otherwise only FAIL / ERROR lines. $1 = tagged lines
+print_test_lines() {
+    local tagged="$1"
+    [[ -z "$tagged" ]] && return 0
+    local kind line
+    while IFS= read -r line; do
+        kind="${line%%$'\t'*}"
+        line="${line#*$'\t'}"
+        if [[ "$kind" == "F" || "$kind" == "E" ]]; then
+            printf "  ${RED}%s${NC}\n" "$line"
+        elif [[ "$TEST_VERBOSE" != true ]]; then
+            continue
+        elif [[ "$kind" == "P" ]]; then
+            printf "  ${GREEN}%s${NC}\n" "$line"
+        elif [[ "$kind" == "S" ]]; then
+            printf "  ${YELLOW}%s${NC}\n" "$line"
+        else
+            printf '  %s\n' "$line"
+        fi
+    done <<< "$tagged"
+}
+
+# Run one SQL test file in its own psql session (helpers + search_path first).
+# Sets _TEST_RESULT_PASSED / _PASS_COUNT / _FAIL_COUNT / _SKIP_COUNT / _ERROR_COUNT / _ERROR
 invoke_test_sql_file() {
     local file_path="$1"
+    local wrapper
+    wrapper=$(mktemp "${TMPDIR:-/tmp}/debee-test-XXXXXX")
+    {
+        write_test_preamble
+        psql_include "$file_path"
+    } > "$wrapper"
+    run_test_wrapper "$wrapper"
 
-    _TEST_RESULT_PASSED=true
-    _TEST_RESULT_PASS_COUNT=0
-    _TEST_RESULT_FAIL_COUNT=0
+    classify_test_output "$_WRAPPER_OUTPUT"
+    _TEST_RESULT_PASS_COUNT=$_C_PASS
+    _TEST_RESULT_FAIL_COUNT=$_C_FAIL
+    _TEST_RESULT_SKIP_COUNT=$_C_SKIP
+    _TEST_RESULT_ERROR_COUNT=$_C_ERR
     _TEST_RESULT_ERROR=false
-
-    local output exit_code
-    set +e
-    output=$($DBPSQLFILE -f "$file_path" 2>&1)
-    exit_code=$?
-    set -e
-
-    # psql nonzero exit code = automatic FAIL
-    if [[ $exit_code -ne 0 ]]; then
-        _TEST_RESULT_ERROR=true
-        _TEST_RESULT_PASSED=false
+    [[ $_WRAPPER_CODE -ne 0 ]] && _TEST_RESULT_ERROR=true
+    _TEST_RESULT_PASSED=false
+    if [[ $_C_FAIL -eq 0 && $_C_ERR -eq 0 && "$_TEST_RESULT_ERROR" == false ]]; then
+        _TEST_RESULT_PASSED=true
     fi
-
-    # Count PASS/FAIL occurrences
-    _TEST_RESULT_PASS_COUNT=$(echo "$output" | grep -c "PASS" || true)
-    _TEST_RESULT_FAIL_COUNT=$(echo "$output" | grep -c "FAIL" || true)
-
-    if [[ $_TEST_RESULT_FAIL_COUNT -gt 0 ]] || [[ "$_TEST_RESULT_ERROR" == true ]]; then
-        _TEST_RESULT_PASSED=false
-    fi
-
-    # Colorize and print output
-    if [[ "$TEST_VERBOSE" == true ]]; then
-        while IFS= read -r line; do
-            if [[ "$line" == *"PASS"* ]]; then
-                echo -e "  ${GREEN}${line}${NC}"
-            elif [[ "$line" == *"FAIL"* ]]; then
-                echo -e "  ${RED}${line}${NC}"
-            else
-                echo "  $line"
-            fi
-        done <<< "$output"
-    elif [[ "$_TEST_RESULT_PASSED" == false ]]; then
-        # Silent mode: only print FAIL lines and error context
-        while IFS= read -r line; do
-            if [[ "$line" == *"FAIL"* ]]; then
-                echo -e "  ${RED}${line}${NC}"
-            elif [[ "$line" == *"ERROR"* ]] || [[ "$line" == *"error"* ]]; then
-                echo -e "  ${RED}${line}${NC}"
-            fi
-        done <<< "$output"
+    if [[ "$TEST_VERBOSE" == true || "$_TEST_RESULT_PASSED" == false ]]; then
+        print_test_lines "$_C_TAGGED"
     fi
 }
 
-# Run a suite in transaction isolation mode
-# Expects: _TXN_MAIN_FILES=() _TXN_CLEANUP_FILES=() set by caller
+# Transaction isolation: shared setup + 000_* + test files in one BEGIN ... ROLLBACK.
+# The setup phase stops at the first error; with continue_on_failure the test phase runs every
+# statement in its own savepoint (ON_ERROR_ROLLBACK), so one failure does not hide the rest.
+# Uses _TXN_SETUP_FILES / _TXN_MAIN_FILES; sets _SUITE_* counters.
 invoke_suite_transaction() {
-    local suite_dir="$1"
-    local tests_dir="tests"
-
-    _SUITE_PASSED=true
     _SUITE_PASS_COUNT=0
     _SUITE_FAIL_COUNT=0
+    _SUITE_SKIP_COUNT=0
+    _SUITE_ERROR_COUNT=0
+    _SUITE_ERROR=false
 
-    # Build wrapper SQL file
-    local tmp_file="$suite_dir/_debee_txn_wrapper_$$.sql"
+    local wrapper f
+    wrapper=$(mktemp "${TMPDIR:-/tmp}/debee-test-XXXXXX")
     {
         echo "\\set ON_ERROR_STOP on"
         echo "BEGIN;"
-
-        # Shared setup files
-        for setup_path in "${_MANIFEST_SETUP[@]}"; do
-            local resolved="$tests_dir/$setup_path"
-            if [[ -f "$resolved" ]]; then
-                echo "\\echo '>>>DEBEE_FILE: $setup_path<<<'"
-                echo "\\i '$resolved'"
-            else
-                print_warning "Shared setup file not found: $setup_path"
-            fi
+        write_test_preamble
+        for f in "${_TXN_SETUP_FILES[@]}"; do
+            [[ -z "$f" ]] && continue
+            echo "\\echo '>>>DEBEE_FILE: $(basename "$f")<<<'"
+            psql_include "$f"
         done
-
-        # Main files
+        echo "\\echo '>>>DEBEE_PHASE: tests<<<'"
+        if [[ "$_M_CONTINUE_ON_FAILURE" == true ]]; then
+            echo "\\set ON_ERROR_STOP off"
+            echo "\\set ON_ERROR_ROLLBACK on"
+        fi
         for f in "${_TXN_MAIN_FILES[@]}"; do
             [[ -z "$f" ]] && continue
-            local fname
-            fname=$(basename "$f")
-            echo "\\echo '>>>DEBEE_FILE: $fname<<<'"
-            echo "\\i '$f'"
+            echo "\\echo '>>>DEBEE_FILE: $(basename "$f")<<<'"
+            psql_include "$f"
         done
-
         echo "ROLLBACK;"
-    } > "$tmp_file"
+    } > "$wrapper"
+    run_test_wrapper "$wrapper"
 
-    # Run via psql
-    local output exit_code
-    set +e
-    output=$($DBPSQLFILE -f "$tmp_file" 2>&1)
-    exit_code=$?
-    set -e
-
-    # Remove temp file immediately
-    rm -f "$tmp_file"
-
-    local has_error=false
-    if [[ $exit_code -ne 0 ]]; then
-        has_error=true
-    fi
-
-    # Parse output by >>>DEBEE_FILE: ...<<< markers
-    local current_file="(preamble)"
-    declare -A file_outputs
-    declare -a file_order=()
-
+    # Split the output into sections by file marker
+    local current="(preamble)"
+    local tests_started=false
+    local -A sections=()
+    local -a order=("(preamble)")
+    sections["(preamble)"]=""
+    local line
     while IFS= read -r line; do
+        if [[ "$line" == ">>>DEBEE_PHASE: tests<<<" ]]; then
+            tests_started=true
+            continue
+        fi
         if [[ "$line" =~ ^\>\>\>DEBEE_FILE:\ (.+)\<\<\<$ ]]; then
-            current_file="${BASH_REMATCH[1]}"
-            if [[ -z "${file_outputs[$current_file]+x}" ]]; then
-                file_outputs["$current_file"]=""
-                file_order+=("$current_file")
+            current="${BASH_REMATCH[1]}"
+            if [[ -z "${sections[$current]+x}" ]]; then
+                sections["$current"]=""
+                order+=("$current")
             fi
         else
-            if [[ -z "${file_outputs[$current_file]+x}" ]]; then
-                file_outputs["$current_file"]=""
-                file_order+=("$current_file")
-            fi
-            file_outputs["$current_file"]+="$line"$'\n'
+            sections["$current"]+="$line"$'\n'
         fi
-    done <<< "$output"
+    done <<< "$_WRAPPER_OUTPUT"
 
-    # Print and count per section
-    for section_name in "${file_order[@]}"; do
-        local section_pass section_fail
-        section_pass=$(echo "${file_outputs[$section_name]}" | grep -c "PASS" || true)
-        section_fail=$(echo "${file_outputs[$section_name]}" | grep -c "FAIL" || true)
-        _SUITE_PASS_COUNT=$((_SUITE_PASS_COUNT + section_pass))
-        _SUITE_FAIL_COUNT=$((_SUITE_FAIL_COUNT + section_fail))
+    [[ $_WRAPPER_CODE -ne 0 ]] && _SUITE_ERROR=true
+    local setup_failed=false
+    [[ "$_SUITE_ERROR" == true && "$tests_started" == false ]] && setup_failed=true
 
-        local section_errors
-        section_errors=$(echo "${file_outputs[$section_name]}" | grep -c "ERROR" || true)
-
-        if [[ "$TEST_VERBOSE" == true ]]; then
-            if [[ "$section_name" != "(preamble)" ]]; then
+    local section_name section_text
+    for section_name in "${order[@]}"; do
+        section_text="${sections[$section_name]%$'\n'}"
+        classify_test_output "$section_text"
+        _SUITE_PASS_COUNT=$((_SUITE_PASS_COUNT + _C_PASS))
+        _SUITE_FAIL_COUNT=$((_SUITE_FAIL_COUNT + _C_FAIL))
+        _SUITE_SKIP_COUNT=$((_SUITE_SKIP_COUNT + _C_SKIP))
+        _SUITE_ERROR_COUNT=$((_SUITE_ERROR_COUNT + _C_ERR))
+        if [[ "$TEST_VERBOSE" == true || $_C_FAIL -gt 0 || $_C_ERR -gt 0 ]]; then
+            if [[ "$section_name" != "(preamble)" ]] && { [[ "$TEST_VERBOSE" == true ]] || [[ -n "${sections[$section_name]}" ]]; }; then
                 echo ""
                 print_info "  -- $section_name --"
             fi
-
-            while IFS= read -r line; do
-                if [[ "$line" == *"PASS"* ]]; then
-                    echo -e "  ${GREEN}${line}${NC}"
-                elif [[ "$line" == *"FAIL"* ]]; then
-                    echo -e "  ${RED}${line}${NC}"
-                else
-                    echo "  $line"
-                fi
-            done <<< "${file_outputs[$section_name]}"
-        elif [[ $section_fail -gt 0 ]] || [[ $section_errors -gt 0 ]]; then
-            if [[ "$section_name" != "(preamble)" ]]; then
-                echo ""
-                print_info "  -- $section_name --"
-            fi
-
-            while IFS= read -r line; do
-                if [[ "$line" == *"FAIL"* ]]; then
-                    echo -e "  ${RED}${line}${NC}"
-                elif [[ "$line" == *"ERROR"* ]] || [[ "$line" == *"error"* ]]; then
-                    echo -e "  ${RED}${line}${NC}"
-                fi
-            done <<< "${file_outputs[$section_name]}"
+            print_test_lines "$_C_TAGGED"
         fi
     done
 
-    # Run cleanup files individually after rollback
-    if [[ ${#_TXN_CLEANUP_FILES[@]} -gt 0 ]] && { [[ "$_MANIFEST_ALWAYS_CLEANUP" == true ]] || [[ "$has_error" == false ]]; }; then
-        for f in "${_TXN_CLEANUP_FILES[@]}"; do
-            [[ -z "$f" ]] && continue
-            if [[ "$TEST_VERBOSE" == true ]]; then
-                echo ""
-                print_info "  -- $(basename "$f") (cleanup) --"
-            fi
-            invoke_test_sql_file "$f"
-            if [[ "$_TEST_RESULT_PASSED" == false ]] && [[ "$TEST_VERBOSE" == false ]]; then
-                echo ""
-                print_info "  -- $(basename "$f") (cleanup) --"
-            fi
-            if [[ "$_TEST_RESULT_PASSED" == false ]]; then
-                print_warning "Cleanup file $(basename "$f") had issues (non-fatal)"
-            fi
-        done
+    if [[ "$setup_failed" == true ]]; then
+        echo ""
+        printf "  ${RED}%s${NC}\n" "SETUP FAILED - tests not run"
     fi
-
-    if [[ $_SUITE_FAIL_COUNT -eq 0 ]] && [[ "$has_error" == false ]]; then
+    _SUITE_PASSED=false
+    if [[ $_SUITE_FAIL_COUNT -eq 0 && $_SUITE_ERROR_COUNT -eq 0 && "$_SUITE_ERROR" == false ]]; then
         _SUITE_PASSED=true
+    fi
+}
+
+# Run files one by one (isolation none / database). Adds to _SUITE_* counters when $2 is true.
+# $3 = stop on failure. Sets _FILES_FAILED.
+run_suite_files() {
+    local -n _files_ref="$1"
+    local count="$2"
+    local stop_on_failure="$3"
+    _FILES_FAILED=false
+    local f
+    for f in "${_files_ref[@]}"; do
+        [[ -z "$f" ]] && continue
+        if [[ "$TEST_VERBOSE" == true ]]; then
+            echo ""
+            print_info "  -- $(basename "$f") --"
+        fi
+        invoke_test_sql_file "$f"
+        if [[ "$count" == true ]]; then
+            _SUITE_PASS_COUNT=$((_SUITE_PASS_COUNT + _TEST_RESULT_PASS_COUNT))
+            _SUITE_FAIL_COUNT=$((_SUITE_FAIL_COUNT + _TEST_RESULT_FAIL_COUNT))
+            _SUITE_SKIP_COUNT=$((_SUITE_SKIP_COUNT + _TEST_RESULT_SKIP_COUNT))
+            _SUITE_ERROR_COUNT=$((_SUITE_ERROR_COUNT + _TEST_RESULT_ERROR_COUNT))
+        fi
+        if [[ "$_TEST_RESULT_PASSED" == false ]]; then
+            if [[ "$TEST_VERBOSE" != true ]]; then
+                echo ""
+                print_info "  -- $(basename "$f") --"
+            fi
+            _FILES_FAILED=true
+            [[ "$stop_on_failure" == true ]] && break
+        fi
+    done
+    return 0
+}
+
+run_cleanup_files() {
+    local f
+    for f in "$@"; do
+        [[ -z "$f" ]] && continue
+        if [[ "$TEST_VERBOSE" == true ]]; then
+            echo ""
+            print_info "  -- $(basename "$f") (cleanup) --"
+        fi
+        invoke_test_sql_file "$f"
+        if [[ "$_TEST_RESULT_PASSED" == false ]]; then
+            if [[ "$TEST_VERBOSE" != true ]]; then
+                echo ""
+                print_info "  -- $(basename "$f") (cleanup) --"
+            fi
+            print_warning "Cleanup file $(basename "$f") had issues (non-fatal)"
+        fi
+    done
+}
+
+# Run a folder-based test suite; sets _SUITE_PASSED and _SUITE_* counters
+# Glob (*, ?, [...]) against the whole name, otherwise substring (case-sensitive)
+test_name_matches() {
+    local name="$1" pattern="$2"
+    if [[ "$pattern" == *[\*\?\[]* ]]; then
+        [[ "$name" == $pattern ]]
     else
-        _SUITE_PASSED=false
+        [[ "$name" == *"$pattern"* ]]
     fi
 }
 
-# Run a flat test_*.sql file
-invoke_flat_test() {
-    local test_file="$1"
-    if [[ "$TEST_VERBOSE" == true ]]; then
-        echo ""
-        print_info "--- $(basename "$test_file") ---"
-    fi
-    invoke_test_sql_file "$test_file"
-    if [[ "$TEST_VERBOSE" == false ]] && [[ "$_TEST_RESULT_PASSED" == false ]]; then
-        echo ""
-        echo -e "--- $(basename "$test_file") --- ${RED}FAILED${NC}"
-    fi
-}
-
-# Run a folder-based test suite
 invoke_suite_test() {
     local suite_dir="$1"
+    local tests_dir
+    tests_dir=$(tests_dir_path)
+    local LC_COLLATE=C
 
-    read_test_manifest "$suite_dir"
-
-    local suite_pass_count=0
-    local suite_fail_count=0
-    local suite_passed=true
-    local suite_header_printed=false
+    load_test_manifest "$suite_dir"
 
     if [[ "$TEST_VERBOSE" == true ]]; then
         echo ""
-        print_info "=== Suite: $_MANIFEST_NAME ==="
-        if [[ -n "$_MANIFEST_DESCRIPTION" ]]; then
-            print_info "$_MANIFEST_DESCRIPTION"
+        print_info "=== Suite: $_M_NAME ==="
+        if [[ -n "$_M_DESCRIPTION" ]]; then
+            print_info "$_M_DESCRIPTION"
         fi
-        suite_header_printed=true
     fi
 
-    # Discover SQL files matching NNN_*.sql
-    local main_files=()
-    local cleanup_files=()
+    # Shared setup files (tests.json defaults + test.json), relative to the tests folder
+    local shared_setup=()
+    local setup_path
+    for setup_path in "${_M_SETUP[@]}"; do
+        if [[ -f "$tests_dir/$setup_path" ]]; then
+            shared_setup+=("$tests_dir/$setup_path")
+        else
+            print_warning "Shared setup file not found: $setup_path"
+        fi
+    done
 
+    # Suite files NNN_*.sql: 000 = setup, 001-899 = tests, 900-999 = cleanup
+    local setup_files=() main_files=() cleanup_files=()
+    local f fname prefix
     for f in "$suite_dir"/*; do
         [[ ! -f "$f" ]] && continue
-        local fname
         fname=$(basename "$f")
-
-        if [[ "$fname" =~ ^[0-9]{3}_.*\.sql$ ]]; then
-            local prefix
+        if [[ "$fname" =~ ^[0-9]{3}_.*\.[sS][qQ][lL]$ ]]; then
             prefix=$((10#${fname:0:3}))
-            if [[ $prefix -ge 900 ]] && [[ $prefix -le 999 ]]; then
+            if [[ $prefix -ge 900 ]]; then
                 cleanup_files+=("$f")
+            elif [[ $prefix -eq 0 ]]; then
+                setup_files+=("$f")
             else
                 main_files+=("$f")
             fi
@@ -778,188 +1712,110 @@ invoke_suite_test() {
         fi
     done
 
-    # Sort arrays
-    IFS=$'\n' main_files=($(sort <<<"${main_files[*]}")); unset IFS
-    IFS=$'\n' cleanup_files=($(sort <<<"${cleanup_files[*]}")); unset IFS
+    # suite/file filter: setup (000) and cleanup (900+) still run, tests only when they match
+    local patterns="${_FILE_PATTERNS[$(basename "$suite_dir")]}"
+    if [[ -n "$patterns" ]]; then
+        local kept=() pat keep joined=""
+        for f in "${main_files[@]}"; do
+            fname=$(basename "$f")
+            keep=false
+            while IFS= read -r pat; do
+                [[ -z "$pat" ]] && continue
+                if test_name_matches "$fname" "$pat"; then
+                    keep=true
+                    break
+                fi
+            done <<< "$patterns"
+            if [[ "$keep" == true ]]; then
+                kept+=("$f")
+                joined+="${joined:+, }$fname"
+            fi
+        done
+        main_files=("${kept[@]}")
+        print_info "  $(basename "$suite_dir"): running only $joined"
+    fi
 
-    # Branch on isolation mode
-    if [[ "$_MANIFEST_ISOLATION" == "transaction" ]]; then
+    local main_failed=false
+    if [[ "$_M_ISOLATION" == "transaction" ]]; then
+        _TXN_SETUP_FILES=("${shared_setup[@]}" "${setup_files[@]}")
         _TXN_MAIN_FILES=("${main_files[@]}")
-        _TXN_CLEANUP_FILES=("${cleanup_files[@]}")
-        invoke_suite_transaction "$suite_dir"
-        suite_passed=$_SUITE_PASSED
-        suite_pass_count=$_SUITE_PASS_COUNT
-        suite_fail_count=$_SUITE_FAIL_COUNT
-    elif [[ "$_MANIFEST_ISOLATION" == "database" ]]; then
-        # Recreate + restore database before suite
-        print_info "  [database isolation] Recreating database..."
-        recreate_database
-        if [[ -n "$DBBACKUPFILE" ]]; then
-            print_info "  [database isolation] Restoring database..."
-            restore_database
-        fi
-        set_current_database "$DBDESTDB"
-
-        # Run shared setup files individually
-        local tests_dir="tests"
-        for setup_path in "${_MANIFEST_SETUP[@]}"; do
-            local resolved="$tests_dir/$setup_path"
-            if [[ -f "$resolved" ]]; then
-                if [[ "$TEST_VERBOSE" == true ]]; then
-                    echo ""
-                    print_info "  -- $setup_path (shared setup) --"
-                fi
-                invoke_test_sql_file "$resolved"
-            else
-                print_warning "Shared setup file not found: $setup_path"
-            fi
-        done
-
-        # Run main files individually
-        local main_failed=false
-        for f in "${main_files[@]}"; do
-            [[ -z "$f" ]] && continue
-            if [[ "$TEST_VERBOSE" == true ]]; then
-                echo ""
-                print_info "  -- $(basename "$f") --"
-            fi
-            invoke_test_sql_file "$f"
-            suite_pass_count=$((suite_pass_count + _TEST_RESULT_PASS_COUNT))
-            suite_fail_count=$((suite_fail_count + _TEST_RESULT_FAIL_COUNT))
-            if [[ "$_TEST_RESULT_PASSED" == false ]]; then
-                if [[ "$suite_header_printed" == false ]]; then
-                    echo ""
-                    print_info "=== Suite: $_MANIFEST_NAME ==="
-                    suite_header_printed=true
-                fi
-                if [[ "$TEST_VERBOSE" == false ]]; then
-                    echo ""
-                    print_info "  -- $(basename "$f") --"
-                fi
-                main_failed=true
-                break
-            fi
-        done
-
-        if [[ ${#cleanup_files[@]} -gt 0 ]] && { [[ "$_MANIFEST_ALWAYS_CLEANUP" == true ]] || [[ "$main_failed" == false ]]; }; then
-            for f in "${cleanup_files[@]}"; do
-                [[ -z "$f" ]] && continue
-                if [[ "$TEST_VERBOSE" == true ]]; then
-                    echo ""
-                    print_info "  -- $(basename "$f") (cleanup) --"
-                fi
-                invoke_test_sql_file "$f"
-                if [[ "$_TEST_RESULT_PASSED" == false ]] && [[ "$TEST_VERBOSE" == false ]]; then
-                    echo ""
-                    print_info "  -- $(basename "$f") (cleanup) --"
-                fi
-                if [[ "$_TEST_RESULT_PASSED" == false ]]; then
-                    print_warning "Cleanup file $(basename "$f") had issues (non-fatal)"
-                fi
-            done
-        fi
-
-        if [[ "$main_failed" == false ]] && [[ $suite_fail_count -eq 0 ]]; then
-            suite_passed=true
-        else
-            suite_passed=false
-        fi
+        invoke_suite_transaction
+        [[ "$_SUITE_PASSED" == false ]] && main_failed=true
     else
-        # "none" — current behavior with shared setup
-        local tests_dir="tests"
-        for setup_path in "${_MANIFEST_SETUP[@]}"; do
-            local resolved="$tests_dir/$setup_path"
-            if [[ -f "$resolved" ]]; then
-                if [[ "$TEST_VERBOSE" == true ]]; then
-                    echo ""
-                    print_info "  -- $setup_path (shared setup) --"
-                fi
-                invoke_test_sql_file "$resolved"
-            else
-                print_warning "Shared setup file not found: $setup_path"
+        _SUITE_PASS_COUNT=0
+        _SUITE_FAIL_COUNT=0
+        _SUITE_SKIP_COUNT=0
+        _SUITE_ERROR_COUNT=0
+        _SUITE_ERROR=false
+        if [[ "$_M_ISOLATION" == "database" ]]; then
+            print_info "  [database isolation] Recreating database..."
+            recreate_database || true
+            if [[ -n "$DBBACKUPFILE" ]]; then
+                print_info "  [database isolation] Restoring database..."
+                restore_database || true
             fi
-        done
-
-        # Run main phase (stop on first failure)
-        local main_failed=false
-        for f in "${main_files[@]}"; do
-            [[ -z "$f" ]] && continue
-            if [[ "$TEST_VERBOSE" == true ]]; then
-                echo ""
-                print_info "  -- $(basename "$f") --"
+            if [[ -n "$DBDESTDB" ]]; then
+                set_current_database "$DBDESTDB"
             fi
-            invoke_test_sql_file "$f"
-            suite_pass_count=$((suite_pass_count + _TEST_RESULT_PASS_COUNT))
-            suite_fail_count=$((suite_fail_count + _TEST_RESULT_FAIL_COUNT))
-
-            if [[ "$_TEST_RESULT_PASSED" == false ]]; then
-                if [[ "$suite_header_printed" == false ]]; then
-                    echo ""
-                    print_info "=== Suite: $_MANIFEST_NAME ==="
-                    suite_header_printed=true
-                fi
-                if [[ "$TEST_VERBOSE" == false ]]; then
-                    echo ""
-                    print_info "  -- $(basename "$f") --"
-                fi
-                main_failed=true
-                break
-            fi
-        done
-
-        # Run cleanup phase
-        if [[ ${#cleanup_files[@]} -gt 0 ]] && { [[ "$_MANIFEST_ALWAYS_CLEANUP" == true ]] || [[ "$main_failed" == false ]]; }; then
-            for f in "${cleanup_files[@]}"; do
-                [[ -z "$f" ]] && continue
-                if [[ "$TEST_VERBOSE" == true ]]; then
-                    echo ""
-                    print_info "  -- $(basename "$f") (cleanup) --"
-                fi
-                invoke_test_sql_file "$f"
-                if [[ "$_TEST_RESULT_PASSED" == false ]] && [[ "$TEST_VERBOSE" == false ]]; then
-                    echo ""
-                    print_info "  -- $(basename "$f") (cleanup) --"
-                fi
-                if [[ "$_TEST_RESULT_PASSED" == false ]]; then
-                    print_warning "Cleanup file $(basename "$f") had issues (non-fatal)"
-                fi
-            done
         fi
-
-        if [[ "$main_failed" == false ]] && [[ $suite_fail_count -eq 0 ]]; then
-            suite_passed=true
-        else
-            suite_passed=false
+        # Shared setup runs file by file and is not counted; 000_* files count like tests
+        run_suite_files shared_setup false false
+        local test_files=("${setup_files[@]}" "${main_files[@]}")
+        local stop_on_failure=true
+        [[ "$_M_CONTINUE_ON_FAILURE" == true ]] && stop_on_failure=false
+        run_suite_files test_files true "$stop_on_failure"
+        main_failed=$_FILES_FAILED
+        _SUITE_PASSED=false
+        if [[ "$main_failed" == false && $_SUITE_FAIL_COUNT -eq 0 && $_SUITE_ERROR_COUNT -eq 0 ]]; then
+            _SUITE_PASSED=true
         fi
     fi
 
-    if [[ "$suite_passed" == true ]]; then
+    # Cleanup always runs individually, after the rollback in transaction mode
+    if [[ ${#cleanup_files[@]} -gt 0 ]] && { [[ "$_M_ALWAYS_CLEANUP" == true ]] || [[ "$main_failed" == false ]]; }; then
+        # Keep the suite result: cleanup runs reuse the _TEST_RESULT_* globals only
+        run_cleanup_files "${cleanup_files[@]}"
+    fi
+
+    if [[ "$_SUITE_PASSED" == true ]]; then
         if [[ "$TEST_VERBOSE" == true ]]; then
             echo ""
-            print_success "Suite $_MANIFEST_NAME: PASSED"
+            print_success "Suite $_M_NAME: PASSED"
         fi
     else
-        if [[ "$suite_header_printed" == false ]]; then
-            echo ""
-            print_info "=== Suite: $_MANIFEST_NAME ==="
-        fi
         echo ""
-        print_error "Suite $_MANIFEST_NAME: FAILED"
+        print_error "Suite $_M_NAME: FAILED"
     fi
-
-    # Set globals for caller
-    _SUITE_PASSED=$suite_passed
-    _SUITE_PASS_COUNT=$suite_pass_count
-    _SUITE_FAIL_COUNT=$suite_fail_count
 }
 
-# Run tests
+# Run a flat test_*.sql file (uses the tests.json defaults in _M_*)
+invoke_flat_test() {
+    local test_file="$1"
+    if [[ "$TEST_VERBOSE" == true ]]; then
+        echo ""
+        print_info "--- $(basename "$test_file") ---"
+    fi
+    invoke_test_sql_file "$test_file"
+    if [[ "$TEST_VERBOSE" != true ]] && [[ "$_TEST_RESULT_PASSED" == false ]]; then
+        echo ""
+        printf -- "--- %s --- ${RED}FAILED${NC}\n" "$(basename "$test_file")"
+    fi
+}
+
+# Run SQL test files and test suites from the tests folder (DBTESTSDIR, default tests)
 run_tests() {
     local filter="$1"
-    local tests_dir="tests"
+    local tests_dir
+    tests_dir=$(tests_dir_path)
+    local LC_COLLATE=C
 
     if [[ ! -d "$tests_dir" ]]; then
         print_warning "Tests directory not found: $tests_dir"
+        return 1
+    fi
+
+    if [[ -z "$DBDESTDB" ]]; then
+        print_error "DBDESTDB not defined in environment"
         return 1
     fi
 
@@ -968,86 +1824,98 @@ run_tests() {
     # Discover test items: flat test_*.sql files + test_*/ directories
     local item_types=()
     local item_paths=()
-
+    local entry name
     for entry in "$tests_dir"/test_*; do
         [[ ! -e "$entry" ]] && continue
-        local name
         name=$(basename "$entry")
-
         if [[ -d "$entry" ]]; then
-            # Apply filter
-            if [[ "$filter" != "all" ]] && [[ "$name" != *"$filter"* ]]; then
-                continue
-            fi
             item_types+=("suite")
             item_paths+=("$entry")
         elif [[ -f "$entry" ]] && [[ "$name" == *.sql ]]; then
-            # Apply filter
-            if [[ "$filter" != "all" ]] && [[ "$name" != *"$filter"* ]]; then
-                continue
-            fi
             item_types+=("file")
             item_paths+=("$entry")
         fi
     done
 
-    # Apply global ordering from tests/tests.json
-    local tests_json="$tests_dir/tests.json"
-    if [[ -f "$tests_json" ]]; then
-        local order_data
-        if order_data=$(python3 -c "
-import json, sys
-with open('$tests_json') as f:
-    d = json.load(f)
-for name in d.get('order', []):
-    print(name)
-" 2>/dev/null); then
-            if [[ -n "$order_data" ]]; then
-                local ordered_types=()
-                local ordered_paths=()
-                local used=()
-
-                # Initialize used array
-                for i in "${!item_types[@]}"; do
-                    used+=("false")
-                done
-
-                while IFS= read -r order_name; do
-                    for i in "${!item_paths[@]}"; do
-                        local iname
-                        iname=$(basename "${item_paths[$i]}")
-                        if [[ "$iname" == "$order_name" ]] && [[ "${used[$i]}" == "false" ]]; then
-                            ordered_types+=("${item_types[$i]}")
-                            ordered_paths+=("${item_paths[$i]}")
-                            used[$i]="true"
-                            break
-                        fi
-                    done
-                done <<< "$order_data"
-
-                # Add remaining items
-                for i in "${!item_types[@]}"; do
-                    if [[ "${used[$i]}" == "false" ]]; then
-                        ordered_types+=("${item_types[$i]}")
-                        ordered_paths+=("${item_paths[$i]}")
-                    fi
-                done
-
-                item_types=("${ordered_types[@]}")
-                item_paths=("${ordered_paths[@]}")
+    # Global ordering from tests.json
+    local order_data
+    if order_data=$(PYTHONIOENCODING=utf-8 "$(_debee_python)" -c "$_DEBEE_TESTS_JSON_PY" order "$tests_dir" 2>&1); then
+        order_data="${order_data//$'\r'/}"
+        local ordered_types=() ordered_paths=() used=() order_name i
+        for i in "${!item_types[@]}"; do
+            used+=("false")
+        done
+        while IFS= read -r order_name; do
+            [[ -z "$order_name" ]] && continue
+            if [[ "$order_name" == W$'\t'* ]]; then
+                print_warning "${order_name#W$'\t'}"
+                continue
             fi
-        else
-            print_warning "Failed to read $tests_json"
-        fi
+            for i in "${!item_paths[@]}"; do
+                if [[ "$(basename "${item_paths[$i]}")" == "$order_name" ]] && [[ "${used[$i]}" == "false" ]]; then
+                    ordered_types+=("${item_types[$i]}")
+                    ordered_paths+=("${item_paths[$i]}")
+                    used[$i]="true"
+                    break
+                fi
+            done
+        done <<< "$order_data"
+        for i in "${!item_types[@]}"; do
+            if [[ "${used[$i]}" == "false" ]]; then
+                ordered_types+=("${item_types[$i]}")
+                ordered_paths+=("${item_paths[$i]}")
+            fi
+        done
+        item_types=("${ordered_types[@]}")
+        item_paths=("${ordered_paths[@]}")
+    else
+        print_warning "Failed to read $tests_dir/tests.json: $order_data"
     fi
 
+    # Apply filter (terms, globs, @groups, suite/file, !exclusions)
     if [[ ${#item_types[@]} -eq 0 ]]; then
-        print_warning "No test items found matching filter: $filter"
+        print_warning "No test items found in $tests_dir"
         return 1
     fi
+    local select_args=() select_data line rest sel_name sel_ok=true
+    for i in "${!item_paths[@]}"; do
+        select_args+=("${item_types[$i]}:$(basename "${item_paths[$i]}")")
+    done
+    if ! select_data=$(PYTHONIOENCODING=utf-8 "$(_debee_python)" -c "$_DEBEE_TESTS_JSON_PY" select "$tests_dir" "$filter" "${select_args[@]}" 2>&1); then
+        print_error "Failed to apply test filter: $select_data"
+        return 1
+    fi
+    select_data="${select_data//$'\r'/}"
+    _FILE_PATTERNS=()
+    local -A selected_set=()
+    while IFS= read -r line; do
+        case "$line" in
+            W$'\t'*) print_warning "${line#W$'\t'}" ;;
+            E$'\t'*) print_error "${line#E$'\t'}"; sel_ok=false ;;
+            S$'\t'*) selected_set["${line#S$'\t'}"]=1 ;;
+            F$'\t'*)
+                rest="${line#F$'\t'}"
+                sel_name="${rest%%$'\t'*}"
+                _FILE_PATTERNS["$sel_name"]+="${rest#*$'\t'}"$'\n'
+                ;;
+        esac
+    done <<< "$select_data"
+    if [[ "$sel_ok" == false ]]; then
+        return 1
+    fi
+    local selected_types=() selected_paths=()
+    for i in "${!item_paths[@]}"; do
+        if [[ -n "${selected_set[$(basename "${item_paths[$i]}")]}" ]]; then
+            selected_types+=("${item_types[$i]}")
+            selected_paths+=("${item_paths[$i]}")
+        fi
+    done
+    item_types=("${selected_types[@]}")
+    item_paths=("${selected_paths[@]}")
 
     local file_count=0
     local suite_count=0
+    local t
     for t in "${item_types[@]}"; do
         [[ "$t" == "file" ]] && file_count=$((file_count + 1))
         [[ "$t" == "suite" ]] && suite_count=$((suite_count + 1))
@@ -1057,44 +1925,48 @@ for name in d.get('order', []):
         print_info "Running ${#item_types[@]} test item(s) ($file_count file(s), $suite_count suite(s))..."
     fi
 
-    # Collect results
-    local all_pass_counts=()
-    local all_fail_counts=()
-    local all_passed=()
-    local all_is_suite=()
-    local all_errors=()
+    # Flat files use the tests.json defaults
+    load_test_manifest "-"
+    local flat_helpers="$_M_HELPERS" flat_search_path="$_M_SEARCH_PATH"
 
+    local all_pass=() all_fail=() all_skip=() all_err_count=() all_error=() all_passed=() all_is_suite=()
     for i in "${!item_types[@]}"; do
         if [[ "${item_types[$i]}" == "file" ]]; then
+            _M_HELPERS="$flat_helpers"
+            _M_SEARCH_PATH="$flat_search_path"
             invoke_flat_test "${item_paths[$i]}"
-            all_pass_counts+=("$_TEST_RESULT_PASS_COUNT")
-            all_fail_counts+=("$_TEST_RESULT_FAIL_COUNT")
+            all_pass+=("$_TEST_RESULT_PASS_COUNT")
+            all_fail+=("$_TEST_RESULT_FAIL_COUNT")
+            all_skip+=("$_TEST_RESULT_SKIP_COUNT")
+            all_err_count+=("$_TEST_RESULT_ERROR_COUNT")
+            all_error+=("$_TEST_RESULT_ERROR")
             all_passed+=("$_TEST_RESULT_PASSED")
             all_is_suite+=(false)
-            all_errors+=("$_TEST_RESULT_ERROR")
         else
             invoke_suite_test "${item_paths[$i]}"
-            all_pass_counts+=("$_SUITE_PASS_COUNT")
-            all_fail_counts+=("$_SUITE_FAIL_COUNT")
+            all_pass+=("$_SUITE_PASS_COUNT")
+            all_fail+=("$_SUITE_FAIL_COUNT")
+            all_skip+=("$_SUITE_SKIP_COUNT")
+            all_err_count+=("$_SUITE_ERROR_COUNT")
+            all_error+=("$_SUITE_ERROR")
             all_passed+=("$_SUITE_PASSED")
             all_is_suite+=(true)
-            all_errors+=(false)
         fi
     done
 
     # Summary
-    local total_pass=0 total_fail=0 error_only=0
+    local total_pass=0 total_fail=0 total_skip=0 total_errors=0
     local suite_passed_count=0 suite_failed_count=0
     local file_passed_count=0 file_failed_count=0
-
     for i in "${!all_passed[@]}"; do
-        total_pass=$((total_pass + all_pass_counts[$i]))
-        total_fail=$((total_fail + all_fail_counts[$i]))
-
-        if [[ "${all_errors[$i]}" == true ]] && [[ ${all_fail_counts[$i]} -eq 0 ]]; then
-            error_only=$((error_only + 1))
+        total_pass=$((total_pass + all_pass[i]))
+        total_fail=$((total_fail + all_fail[i]))
+        total_skip=$((total_skip + all_skip[i]))
+        # psql errors that are not FAIL assertions, plus runs that died without any counted line
+        total_errors=$((total_errors + all_err_count[i]))
+        if [[ "${all_error[$i]}" == true && ${all_err_count[$i]} -eq 0 && ${all_fail[$i]} -eq 0 ]]; then
+            total_errors=$((total_errors + 1))
         fi
-
         if [[ "${all_is_suite[$i]}" == true ]]; then
             if [[ "${all_passed[$i]}" == true ]]; then
                 suite_passed_count=$((suite_passed_count + 1))
@@ -1113,14 +1985,16 @@ for name in d.get('order', []):
     echo ""
     print_info "=== Test Summary ==="
     print_success "PASSED: $total_pass"
-    if [[ $total_fail -gt 0 ]] || [[ $error_only -gt 0 ]]; then
-        local fail_msg="FAILED: $total_fail"
-        if [[ $error_only -gt 0 ]]; then
-            fail_msg="$fail_msg (+$error_only error(s))"
-        fi
-        print_error "$fail_msg"
+    if [[ $total_fail -gt 0 ]] || [[ $total_errors -gt 0 ]]; then
+        print_error "FAILED: $total_fail"
     else
         print_info "FAILED: $total_fail"
+    fi
+    if [[ $total_skip -gt 0 ]] && [[ "$SILENT" != true ]]; then
+        printf "${YELLOW}%s${NC}\n" "SKIPPED: $total_skip"
+    fi
+    if [[ $total_errors -gt 0 ]]; then
+        print_error "ERRORS: $total_errors"
     fi
     print_info "Total:  $((total_pass + total_fail))"
     if [[ $suite_count -gt 0 ]]; then
@@ -1130,7 +2004,7 @@ for name in d.get('order', []):
         print_info "Files:  $file_passed_count passed, $file_failed_count failed"
     fi
 
-    # Return failure if any test failed
+    local p
     for p in "${all_passed[@]}"; do
         if [[ "$p" == false ]]; then
             return 1
@@ -1151,18 +2025,21 @@ Options:
     -o, --operations OPS        Comma-separated operations to perform
                                (recreateDatabase, restoreDatabase, updateDatabase,
                                 preUpdateScripts, postUpdateScripts, prepareVersionTable,
-                                execSql, runTests, fullService)
+                                execSql, runTests, fullService, updateDebee)
                                Default: fullService
     -s, --start-number NUM     Starting migration file number (default: -1 for all)
     -n, --end-number NUM       Ending migration file number (default: -1 for all)
     --sql-file FILE            SQL file to execute (for execSql operation)
     --sql "QUERY"              SQL command to execute inline (for execSql operation)
-    --test-filter PATTERN      Filter test files by pattern (for runTests operation, default: all)
+    --test-filter FILTER       Test filter for runTests: comma-separated name substrings, globs,
+                               exact names, @group, suite/file, !exclude (default: all)
     --test-verbose             Show all test output including PASS lines (default: silent, only failures shown)
     -q, --silent               Suppress orchestration messages (env loading, operation banners,
                                final success). Warnings, errors, and psql output remain visible.
     -y, --yes                  Skip production confirmation prompt (required for automation
                                when DBPRODENVIRONMENT=true is set in the env file)
+    --to-version VERSION       Release to install with updateDebee (default: the latest)
+    --force                    updateDebee: overwrite files changed locally (copies go to .debee/backup/)
     -V, --version              Print version and exit
     -h, --help                 Show this help message
     --llm                      Print full CLI reference for LLM/AI assistants and exit
@@ -1175,6 +2052,7 @@ Examples:
     $0 -o execSql --sql-file script.sql
     $0 -o runTests
     $0 -o runTests --test-filter connection
+    $0 -o updateDebee
 
 Environment files:
     debee.ENV.env              Environment-specific configuration
@@ -1215,7 +2093,7 @@ OPERATIONS  (comma-separated; default: fullService)
   recreateDatabase     Drop and recreate the target DB by running the SQL script in DBRECREATESCRIPT,
                        connected to DBCONNECTDB. Destructive.
   restoreDatabase      Restore the target DB from DBBACKUPFILE using pg_restore (or psql for plain
-                       SQL). Format set by DBBACKUPTYPE (custom/plain/dir/tar). Parallel jobs via
+                       SQL). Format set by DBBACKUPTYPE (custom/dir/file). Parallel jobs via
                        DBRESTOREJOBCOUNT. Optionally creates the DB first when DBCREATEONRESTORE=true.
   updateDatabase       Apply numbered migration files matching ^NNN_*.sql in the current directory,
                        ascending, within the [start..end] range. Empty files are skipped.
@@ -1223,12 +2101,26 @@ OPERATIONS  (comma-separated; default: fullService)
   postUpdateScripts    Run the semicolon-separated SQL files in DBPOSTUPDATESCRIPTS (after update).
   prepareVersionTable  Extract DB objects via extract-db-objects.py and emit documentation in the
                        formats from DBVERSIONTABLEFORMATS (json;md;csv;html) to DBVERSIONTABLEOUTPUTFOLDER.
+                       Object history: python extract-db-objects.py --list / --show / --diff <schema.name>
+                       (points N, @NNN, vX = end of start_version_update X), --versions, --changes vX;
+                       --diff opens DBDIFFTOOL or prints a unified diff.
   execSql              Run ad-hoc SQL: inline via --sql / -Sql, or a file via --sql-file / -SqlFile.
                        With neither, opens an interactive psql session against the target DB.
-  runTests             Run SQL test files / suites from the tests/ folder. Global ordering from
-                       tests/tests.json. Filter with --test-filter; show PASS lines with --test-verbose.
+  runTests             Run SQL test files / suites from the tests/ folder (DBTESTSDIR). Ordering and
+                       suite defaults from tests/tests.json; pg_temp assertion helpers are preloaded.
+                       Filter with --test-filter; show PASS lines with --test-verbose.
+                       Filter syntax: comma-separated terms, each a name substring, a glob
+                       (test_popup_*), an exact name, @group (tests.json "groups"), suite/file
+                       (one suite file plus the suite's setup + cleanup) or !term to exclude.
+                       A filter that matches nothing, or an unknown @group, exits 1.
   fullService          recreateDatabase + restoreDatabase + preUpdateScripts + updateDatabase +
                        postUpdateScripts, in sequence. Destructive - recreates and restores the DB.
+  updateDebee          Update debee itself in the current folder from its releases (the latest, or
+                       --to-version X): downloads the zip, checks its SHA-256, lists the files it adds /
+                       updates / removes and asks first (-y skips). Stops when a file was changed
+                       locally since the last update, unless --force (copies go to .debee/backup/).
+                       Installs the scripts in DEBEESCRIPTS and the features in DEBEEFEATURES.
+                       Runs on its own, without other operations.
 
 MIGRATION FILE NAMING
 
@@ -1248,10 +2140,12 @@ OPTIONS  (PowerShell / Bash + Python)
   -UpdateEndNumber   / -n, --end-number       Last migration number  (default: env DBUPDATEENDNUMBER, else all)
   -SqlFile           / --sql-file             SQL file to run (execSql)
   -Sql               / --sql                  Inline SQL to run (execSql)
-  -TestFilter        / --test-filter          Filter test files by pattern (runTests; default all)
+  -TestFilter        / --test-filter          Test filter: terms, globs, @group, suite/file, !term (default all)
   -TestVerbose       / --test-verbose         Show all test output including PASS lines
   -Silent, -q        / -q, --silent           Suppress orchestration messages; errors + psql output remain
   -Yes, -y           / -y, --yes              Skip production confirmation (needed for automation when DBPRODENVIRONMENT=true)
+  -ToVersion         / --to-version           Release for updateDebee (default: the latest)
+  -Force             / --force                updateDebee: overwrite files changed locally
   -Version, -V       / -V, --version          Print version and exit
   -Help, -h          / -h, --help             Show short help
   -Llm               / --llm                  Print this reference document
@@ -1272,7 +2166,7 @@ ENVIRONMENT VARIABLES
     DBRECREATESCRIPT      SQL file run by recreateDatabase
   Restore:
     DBBACKUPFILE          Path to the backup to restore
-    DBBACKUPTYPE          Backup format: custom (default) / plain / dir / tar
+    DBBACKUPTYPE          Backup format: custom (default) / dir / file
     DBRESTOREJOBCOUNT     Parallel pg_restore jobs (-j)
     DBCREATEONRESTORE     true -> create the DB before restoring
   Migrations:
@@ -1284,10 +2178,21 @@ ENVIRONMENT VARIABLES
     DBVERSIONTABLEFORMATS       Semicolon list: json;md;csv;html (default json;md)
     DBVERSIONTABLEOUTPUTFOLDER  Output directory (default .)
     DBVERSIONTABLEFILENAME      Base output filename (default db-objects)
+    DBDIFFTOOL                  Diff tool for --diff, placeholders {left} {right} {left_title} {right_title}
+    DBADHOCDIRECTORY            Folder of ad-hoc .sql scripts (any name, recursively) the report tracks too
   Tooling / safety:
     DBPSQLFILE            psql binary/path (default psql)
     DBPGRESTOREFILE       pg_restore binary/path (default pg_restore)
     DBPRODENVIRONMENT     true -> require typed 'yes' confirmation before running (bypass with -Yes/-y)
+  Tests:
+    DBTESTSDIR            Folder with the runTests tests (default tests)
+  Self-update (updateDebee):
+    DEBEESCRIPTS          Scripts to install: ps1;sh;py (default: the ones in the folder)
+    DEBEEFEATURES         NAME:on|off;... (default all on): AI (debee/ai), VERSIONTABLE
+                          (extract-db-objects.py + template; off also stops prepareVersionTable),
+                          DOCS (debee/docs, README, CHANGELOG, release notes, example tests)
+    DEBEEUPDATECHECK      daily "debee X is available" line, on a terminal only; true -> also without one, false -> never (skipped with -q or CI set)
+    DEBEEUPDATEURL        Release source, URL or local folder (default https://github.com/KeenMate/debee/releases)
 
 PRODUCTION CONFIRMATION
 
@@ -1302,6 +2207,7 @@ EXAMPLES
   .\debee.ps1 -Operations execSql -Sql "SELECT version();" -Silent
   ./debee.sh      -o execSql --sql-file script.sql
   python debee.py -o runTests --test-filter connection
+  .\debee.ps1 -Operations updateDebee
 DEBEE_LLM_EOF
 }
 
@@ -1348,6 +2254,14 @@ while [[ $# -gt 0 ]]; do
             ASSUME_YES=true
             shift
             ;;
+        --to-version)
+            TO_VERSION="$2"
+            shift 2
+            ;;
+        --force)
+            FORCE=true
+            shift
+            ;;
         -V|--version)
             echo "debee.sh $DEBEE_VERSION"
             exit 0
@@ -1369,6 +2283,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Main execution
+
+if [[ " ${OPERATIONS[*]} " == *" updateDebee "* && ${#OPERATIONS[@]} -gt 1 ]]; then
+    print_error "updateDebee runs on its own, without other operations"
+    exit 1
+fi
+if [[ " ${OPERATIONS[*]} " != *" updateDebee "* ]]; then
+    [[ -n "$TO_VERSION" ]] && print_warning "--to-version only applies to updateDebee, ignored"
+    [[ "$FORCE" == true ]] && print_warning "--force only applies to updateDebee, ignored"
+fi
 
 # Define environment file paths
 if [[ -n "$ENVIRONMENT" ]]; then
@@ -1393,14 +2316,6 @@ if [[ -f "$LOCAL_ENV_FILE" ]]; then
     prepare_environment "$LOCAL_ENV_FILE"
 fi
 
-# Bash arithmetic reads a leading zero as octal ("051" -> 41, "008" is an error), so normalize
-# CLI and env range values to decimal the way file prefixes are parsed. -1 (all) stays as is.
-for __range_var in UPDATE_START_NUMBER UPDATE_END_NUMBER DBUPDATESTARTNUMBER DBUPDATEENDNUMBER; do
-    if [[ ${!__range_var} =~ ^[0-9]+$ ]]; then
-        printf -v "$__range_var" '%d' "$((10#${!__range_var}))"
-    fi
-done
-
 # Resolve migration range: CLI flags win; otherwise fall back to env vars loaded above.
 if [[ $UPDATE_START_NUMBER -eq -1 ]] && [[ -n "$DBUPDATESTARTNUMBER" ]] && [[ $DBUPDATESTARTNUMBER -gt 0 ]]; then
     UPDATE_START_NUMBER=$DBUPDATESTARTNUMBER
@@ -1408,7 +2323,6 @@ fi
 if [[ $UPDATE_END_NUMBER -eq -1 ]] && [[ -n "$DBUPDATEENDNUMBER" ]] && [[ $DBUPDATEENDNUMBER -ge 1 ]]; then
     UPDATE_END_NUMBER=$DBUPDATEENDNUMBER
 fi
-
 
 # Set default tool paths if not defined
 : ${DBPSQLFILE:=psql}
@@ -1473,7 +2387,25 @@ confirm_production() {
     fi
 }
 
-confirm_production
+if [[ " ${OPERATIONS[*]} " != *" updateDebee "* ]]; then
+    # The updater checks DEBEEUPDATECHECK / CI too; skipping here saves starting Python. Only on a
+    # terminal (scripts, containers and agents don't ask), unless DEBEEUPDATECHECK=true.
+    case "${DEBEEUPDATECHECK,,}" in
+        off|false|0|no) ;;
+        *)
+            is_check_wanted=false
+            case "${DEBEEUPDATECHECK,,}" in
+                on|true|1|yes) is_check_wanted=true ;;
+                *) [[ -t 2 ]] && is_check_wanted=true ;;
+            esac
+            if [[ "$is_check_wanted" == true && "$SILENT" != true && -z "${CI:-}" ]] && update_check_due; then
+                run_debee_updater check --current "$DEBEE_VERSION" --command "$UPDATE_COMMAND_HINT" || true
+            fi
+            ;;
+    esac
+    # updateDebee asks on its own
+    confirm_production
+fi
 
 # Process operations
 for operation in "${OPERATIONS[@]}"; do
@@ -1512,6 +2444,18 @@ for operation in "${OPERATIONS[@]}"; do
             print_info "Performing run tests operation..."
             run_tests "$TEST_FILTER"
             ;;
+        "updateDebee")
+            print_info "Performing update debee operation..."
+            update_arguments=(update --current "$DEBEE_VERSION" --running sh --end-run)
+            [[ -n "$TO_VERSION" ]] && update_arguments+=("--to-version=$TO_VERSION")
+            [[ "$ASSUME_YES" == true ]] && update_arguments+=(--yes)
+            [[ "$FORCE" == true ]] && update_arguments+=(--force)
+            [[ "$SILENT" == true ]] && update_arguments+=(--silent)
+            # Returns only without Python; otherwise the updater ends the run (updateDebee runs on its own)
+            run_debee_updater "${update_arguments[@]}"
+            print_error "Operation failed: updateDebee"
+            exit 1
+            ;;
         "fullService")
             print_info "Performing full service operation..."
             recreate_database
@@ -1522,7 +2466,7 @@ for operation in "${OPERATIONS[@]}"; do
             ;;
         *)
             print_error "Invalid operation specified: $operation"
-            print_info "Valid operations: recreateDatabase, restoreDatabase, updateDatabase, preUpdateScripts, postUpdateScripts, prepareVersionTable, execSql, runTests, fullService"
+            print_info "Valid operations: recreateDatabase, restoreDatabase, updateDatabase, preUpdateScripts, postUpdateScripts, prepareVersionTable, execSql, runTests, fullService, updateDebee"
             exit 1
             ;;
     esac
