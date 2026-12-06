@@ -1,5 +1,3 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- SETUP
 --   providers ru_aad (group mapping) and ru_pwd (no group mapping)
@@ -10,105 +8,55 @@ set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, 
 --   tenant CDE: ru_cde_admin holds tenant_admin there and owns the tenant
 --   tenant 1:   ru_full (full_admin), ru_sys (system_admin)
 --   svc_authenticator (3) logs users in
+--
+-- context keys: fgh, cde, fgh_admin, cde_admin, full, sys, g_admins, g_members, g_synced
 -- ============================================================================
-create temp table if not exists _ru (key text primary key, val text);
-
 do $$
 declare
-    __fgh   int;
-    __cde   int;
-    __id    bigint;
-    __g     int;
-    __name  text;
+    __fgh  int;
+    __cde  int;
+    __id   bigint;
+    __g    int;
+    __name text;
 begin
-    raise notice '';
-    raise notice '=================================================================';
-    raise notice 'Audit D-13: rules and rule mappings - Starting';
-    raise notice '=================================================================';
-
     insert into auth.provider (created_by, updated_by, code, is_active, allows_group_mapping, allows_group_sync)
     values ('ru', 'ru', 'ru_aad', true, true, true),
            ('ru', 'ru', 'ru_pwd', true, false, false);
 
     select t.__tenant_id from auth.create_tenant('ru', 1, 'ru', 'RU FGH', 'ru_fgh') t into __fgh;
     select t.__tenant_id from auth.create_tenant('ru', 1, 'ru', 'RU CDE', 'ru_cde') t into __cde;
-    insert into _ru values ('fgh', __fgh), ('cde', __cde);
+    perform pg_temp.ctx_set('fgh', __fgh);
+    perform pg_temp.ctx_set('cde', __cde);
 
     foreach __name in array array['fgh_admin', 'cde_admin', 'full', 'sys']
     loop
         insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email, can_login)
         values ('ru', 'ru', 'normal', 'ru_' || __name, 'ru_' || __name, 'RU ' || __name, 'ru_' || __name || '@test.com', true)
         returning user_id into __id;
-        insert into _ru values (__name, __id);
+        perform pg_temp.ctx_set(__name, __id);
     end loop;
 
-    perform unsecure.assign_permission_as_system(null::integer, (select val from _ru where key = 'fgh_admin')::bigint, 'tenant_admin', null, __fgh);
-    perform unsecure.assign_permission_as_system(null::integer, (select val from _ru where key = 'cde_admin')::bigint, 'tenant_admin', null, __cde);
+    perform unsecure.assign_permission_as_system(null::integer, pg_temp.ctx_bigint('fgh_admin'), 'tenant_admin', null, __fgh);
+    perform unsecure.assign_permission_as_system(null::integer, pg_temp.ctx_bigint('cde_admin'), 'tenant_admin', null, __cde);
     -- they own their tenants: mapping into Tenant Admins (owner-only tenant_admin, v2.26) needs an owner
     insert into auth.owner (created_by, tenant_id, user_group_id, user_id)
-    values ('ru', __fgh, null, (select val from _ru where key = 'fgh_admin')::bigint),
-           ('ru', __cde, null, (select val from _ru where key = 'cde_admin')::bigint);
-    perform unsecure.assign_permission_as_system(null::integer, (select val from _ru where key = 'full')::bigint, 'full_admin', null, 1);
-    perform unsecure.assign_permission_as_system(null::integer, (select val from _ru where key = 'sys')::bigint, 'system_admin', null, 1);
+    values ('ru', __fgh, null, pg_temp.ctx_bigint('fgh_admin')),
+           ('ru', __cde, null, pg_temp.ctx_bigint('cde_admin'));
+    perform unsecure.assign_permission_as_system(null::integer, pg_temp.ctx_bigint('full'), 'full_admin', null, 1);
+    perform unsecure.assign_permission_as_system(null::integer, pg_temp.ctx_bigint('sys'), 'system_admin', null, 1);
 
     select g.__user_group_id from unsecure.create_user_group('ru', 1, 'ru', 'FGH Admins', _tenant_id := __fgh) g into __g;
     perform unsecure.assign_permission('ru', 1, 'ru', __g, null, 'tenant_admin', _tenant_id := __fgh);
-    insert into _ru values ('g_admins', __g);
+    perform pg_temp.ctx_set('g_admins', __g);
 
     select g.__user_group_id from unsecure.create_user_group('ru', 1, 'ru', 'FGH Members', _tenant_id := __fgh) g into __g;
     perform unsecure.assign_permission('ru', 1, 'ru', __g, null, 'tenant_member', _tenant_id := __fgh);
-    insert into _ru values ('g_members', __g);
+    perform pg_temp.ctx_set('g_members', __g);
 
     select g.__user_group_id from unsecure.create_user_group('ru', 1, 'ru', 'FGH Synced', _is_external := true, _tenant_id := __fgh) g into __g;
     update auth.user_group set is_synced = true where user_group_id = __g;
-    insert into _ru values ('g_synced', __g);
-
-    raise notice 'PASS: setup (FGH=%, CDE=%)', __fgh, __cde;
+    perform pg_temp.ctx_set('g_synced', __g);
 end $$;
-
-create or replace function pg_temp.ru(_key text) returns text language sql as $$ select val from _ru where key = _key $$;
-
--- runs _sql (with {key} placeholders from _ru) and expects sqlstate _code
-create or replace function pg_temp.ru_expect(_label text, _sql text, _code text) returns void
-    language plpgsql
-as
-$$
-declare
-    __sql   text := _sql;
-    __r     record;
-    __state text;
-    __msg   text;
-begin
-    for __r in select key, val from _ru loop
-        __sql := replace(__sql, '{' || __r.key || '}', __r.val);
-    end loop;
-    begin
-        execute __sql;
-        raise notice 'FAIL: % - no error raised (expected %)', _label, _code;
-        return;
-    exception when others then
-        get stacked diagnostics __state = returned_sqlstate, __msg = message_text;
-    end;
-    if __state = _code then
-        raise notice 'PASS: % - %', _label, _code;
-    else
-        raise notice 'FAIL: % - got % (expected %): %', _label, __state, _code, __msg;
-    end if;
-end;
-$$;
-
-create or replace function pg_temp.ru_is(_label text, _actual text, _expected text) returns void
-    language plpgsql
-as
-$$
-begin
-    if _actual is not distinct from _expected then
-        raise notice 'PASS: % (%)', _label, coalesce(_actual, 'null');
-    else
-        raise notice 'FAIL: % - got %, expected %', _label, coalesce(_actual, 'null'), coalesce(_expected, 'null');
-    end if;
-end;
-$$;
 
 -- logs a user in through a provider with the given groups and claims, returns the user id
 create or replace function pg_temp.ru_login(_name text, _provider text, _groups text[], _claims jsonb default null,
@@ -138,5 +86,5 @@ select coalesce(string_agg(ug.code, ',' order by ug.code), '')
 from auth.user_group_member m
          inner join auth.user_group ug on ug.user_group_id = m.user_group_id
 where m.user_id = _user_id
-  and ug.tenant_id = (select val::int from _ru where key = 'fgh');
+  and ug.tenant_id = pg_temp.ctx_int('fgh');
 $$;

@@ -1,50 +1,22 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- auth.delete_user_group_member succeeds
+-- ============================================================================
+do $$
+begin
+    perform pg_temp.ctx_set('count_before', (select count(*) from auth.user_group_member
+                                             where user_group_id = pg_temp.ctx_int('group') and user_id = pg_temp.ctx_bigint('target')));
+    perform auth.delete_user_group_member('test_agmt', pg_temp.ctx_bigint('caller'), 'test-agmt-corr'
+        , pg_temp.ctx_int('group'), pg_temp.ctx_bigint('target'));
+end $$;
+
+select pg_temp.expect_eq(
+    format('%s -> %s', pg_temp.ctx_get('count_before')
+        , (select count(*) from auth.user_group_member
+           where user_group_id = pg_temp.ctx_int('group') and user_id = pg_temp.ctx_bigint('target')))
+    , '1 -> 0', 'Member removed');
 
 -- ============================================================================
--- TEST 6: auth.delete_user_group_member succeeds
+-- auth.get_user_available_tenants returns empty after removal
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_agmt.user_id')::bigint;
-    __target_id bigint := current_setting('test_agmt.target_id')::bigint;
-    __group_id int := current_setting('test_agmt.group_id')::int;
-    __count_before int;
-    __count_after int;
-BEGIN
-    RAISE NOTICE 'TEST 6: auth.delete_user_group_member - remove member via auth layer';
-
-    SELECT count(*) INTO __count_before
-    FROM auth.user_group_member WHERE user_group_id = __group_id AND user_id = __target_id;
-
-    PERFORM auth.delete_user_group_member('test_agmt', __user_id, 'test-agmt-corr', __group_id, __target_id);
-
-    SELECT count(*) INTO __count_after
-    FROM auth.user_group_member WHERE user_group_id = __group_id AND user_id = __target_id;
-
-    IF __count_before = 1 AND __count_after = 0 THEN
-        RAISE NOTICE '  PASS: Member removed (% -> %)', __count_before, __count_after;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected 1 -> 0, got % -> %', __count_before, __count_after;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 7: auth.get_user_available_tenants returns empty after removal
--- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_agmt.user_id')::bigint;
-    __target_id bigint := current_setting('test_agmt.target_id')::bigint;
-    __count int;
-BEGIN
-    RAISE NOTICE 'TEST 7: auth.get_user_available_tenants - empty after member removal';
-
-    SELECT count(*) INTO __count
-    FROM auth.get_user_available_tenants(__user_id, 'test-agmt-corr', __target_id);
-
-    IF __count = 0 THEN
-        RAISE NOTICE '  PASS: No available tenants after group removal';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected 0 tenants, found %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_count('select from auth.get_user_available_tenants({caller}, ''test-agmt-corr'', {target})'
+    , 0, 'No available tenants after group removal');

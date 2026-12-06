@@ -1,226 +1,93 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- each call stores its returned row in ctx 'r' in its own statement, so the journal case
+-- after it does not depend on the check passing
 
 -- ============================================================================
--- TEST 12: disable_user_group sets is_active=false
+-- disable_user_group sets is_active=false
 -- ============================================================================
-DO $$
-DECLARE
-    __result_id int;
-    __result_active boolean;
-BEGIN
-    RAISE NOTICE 'TEST 12: disable_user_group sets is_active=false';
+select pg_temp.ctx_set('r', (select to_jsonb(r) from auth.disable_user_group('gt_test', 1, 'gt-dis1', pg_temp.ctx_int('group2')) r));
 
-    SELECT r.__user_group_id, r.__is_active
-    FROM auth.disable_user_group('gt_test', 1, 'gt-dis1', current_setting('test.gt_group2_id')::int) r
-    INTO __result_id, __result_active;
-
-    IF __result_id IS NOT NULL AND __result_active = false THEN
-        RAISE NOTICE '  PASS: group disabled (id=%, is_active=%)', __result_id, __result_active;
-    ELSE
-        RAISE EXCEPTION '  FAIL: disable mismatch (id=%, is_active=%)', __result_id, __result_active;
-    END IF;
-END $$;
+select pg_temp.expect_eq(jsonb_build_object('has_id', pg_temp.ctx_jsonb('r') ->> '__user_group_id' is not null
+                                          , 'is_active', pg_temp.ctx_jsonb('r') -> '__is_active')
+    , jsonb_build_object('has_id', true, 'is_active', false), 'group disabled');
 
 -- ============================================================================
--- TEST 13: disable_user_group journals action=disabled
+-- disable_user_group journals action=disabled
 -- ============================================================================
-DO $$
-DECLARE
-    __journal_payload jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 13: disable_user_group journals action=disabled';
-
-    SELECT j.data_payload
-    FROM public.journal j
-    WHERE j.event_id = 13002
-      AND j.created_by = 'gt_test'
-      AND j.correlation_id = 'gt-dis1'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_payload;
-
-    IF __journal_payload IS NOT NULL AND __journal_payload->>'action' = 'disabled' THEN
-        RAISE NOTICE '  PASS: journal correct (payload=%)', __journal_payload;
-    ELSE
-        RAISE EXCEPTION '  FAIL: journal mismatch (payload=%)', __journal_payload;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select j.data_payload ->> 'action' from public.journal j
+     where j.event_id = 13002 and j.created_by = 'gt_test' and j.correlation_id = 'gt-dis1'
+     order by j.created_at desc limit 1)
+    , 'disabled', 'journal correct (disabled)');
 
 -- ============================================================================
--- TEST 14: enable_user_group sets is_active=true
+-- enable_user_group sets is_active=true
 -- ============================================================================
-DO $$
-DECLARE
-    __result_id int;
-    __result_active boolean;
-BEGIN
-    RAISE NOTICE 'TEST 14: enable_user_group sets is_active=true';
+select pg_temp.ctx_set('r', (select to_jsonb(r) from auth.enable_user_group('gt_test', 1, 'gt-ena1', pg_temp.ctx_int('group2')) r));
 
-    SELECT r.__user_group_id, r.__is_active
-    FROM auth.enable_user_group('gt_test', 1, 'gt-ena1', current_setting('test.gt_group2_id')::int) r
-    INTO __result_id, __result_active;
-
-    IF __result_id IS NOT NULL AND __result_active = true THEN
-        RAISE NOTICE '  PASS: group enabled (id=%, is_active=%)', __result_id, __result_active;
-    ELSE
-        RAISE EXCEPTION '  FAIL: enable mismatch (id=%, is_active=%)', __result_id, __result_active;
-    END IF;
-END $$;
+select pg_temp.expect_eq(jsonb_build_object('has_id', pg_temp.ctx_jsonb('r') ->> '__user_group_id' is not null
+                                          , 'is_active', pg_temp.ctx_jsonb('r') -> '__is_active')
+    , jsonb_build_object('has_id', true, 'is_active', true), 'group enabled');
 
 -- ============================================================================
--- TEST 15: enable_user_group journals action=enabled
+-- enable_user_group journals action=enabled
 -- ============================================================================
-DO $$
-DECLARE
-    __journal_payload jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 15: enable_user_group journals action=enabled';
-
-    SELECT j.data_payload
-    FROM public.journal j
-    WHERE j.event_id = 13002
-      AND j.created_by = 'gt_test'
-      AND j.correlation_id = 'gt-ena1'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_payload;
-
-    IF __journal_payload IS NOT NULL AND __journal_payload->>'action' = 'enabled' THEN
-        RAISE NOTICE '  PASS: journal correct (payload=%)', __journal_payload;
-    ELSE
-        RAISE EXCEPTION '  FAIL: journal mismatch (payload=%)', __journal_payload;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select j.data_payload ->> 'action' from public.journal j
+     where j.event_id = 13002 and j.created_by = 'gt_test' and j.correlation_id = 'gt-ena1'
+     order by j.created_at desc limit 1)
+    , 'enabled', 'journal correct (enabled)');
 
 -- ============================================================================
--- TEST 16: lock_user_group sets is_assignable=false
+-- lock_user_group sets is_assignable=false
 -- ============================================================================
-DO $$
-DECLARE
-    __result_id int;
-    __result_assignable boolean;
-BEGIN
-    RAISE NOTICE 'TEST 16: lock_user_group sets is_assignable=false';
+select pg_temp.ctx_set('r', (select to_jsonb(r) from auth.lock_user_group('gt_test', 1, 'gt-lock1', pg_temp.ctx_int('group3')) r));
 
-    SELECT r.__user_group_id, r.__is_assignable
-    FROM auth.lock_user_group('gt_test', 1, 'gt-lock1', current_setting('test.gt_group3_id')::int) r
-    INTO __result_id, __result_assignable;
-
-    IF __result_id IS NOT NULL AND __result_assignable = false THEN
-        RAISE NOTICE '  PASS: group locked (id=%, is_assignable=%)', __result_id, __result_assignable;
-    ELSE
-        RAISE EXCEPTION '  FAIL: lock mismatch (id=%, is_assignable=%)', __result_id, __result_assignable;
-    END IF;
-END $$;
+select pg_temp.expect_eq(jsonb_build_object('has_id', pg_temp.ctx_jsonb('r') ->> '__user_group_id' is not null
+                                          , 'is_assignable', pg_temp.ctx_jsonb('r') -> '__is_assignable')
+    , jsonb_build_object('has_id', true, 'is_assignable', false), 'group locked');
 
 -- ============================================================================
--- TEST 17: lock_user_group journals action=locked
+-- lock_user_group journals action=locked
 -- ============================================================================
-DO $$
-DECLARE
-    __journal_payload jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 17: lock_user_group journals action=locked';
-
-    SELECT j.data_payload
-    FROM public.journal j
-    WHERE j.event_id = 13002
-      AND j.created_by = 'gt_test'
-      AND j.correlation_id = 'gt-lock1'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_payload;
-
-    IF __journal_payload IS NOT NULL AND __journal_payload->>'action' = 'locked' THEN
-        RAISE NOTICE '  PASS: journal correct (payload=%)', __journal_payload;
-    ELSE
-        RAISE EXCEPTION '  FAIL: journal mismatch (payload=%)', __journal_payload;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select j.data_payload ->> 'action' from public.journal j
+     where j.event_id = 13002 and j.created_by = 'gt_test' and j.correlation_id = 'gt-lock1'
+     order by j.created_at desc limit 1)
+    , 'locked', 'journal correct (locked)');
 
 -- ============================================================================
--- TEST 18: unlock_user_group sets is_assignable=true
+-- unlock_user_group sets is_assignable=true
 -- ============================================================================
-DO $$
-DECLARE
-    __result_id int;
-    __result_assignable boolean;
-BEGIN
-    RAISE NOTICE 'TEST 18: unlock_user_group sets is_assignable=true';
+select pg_temp.ctx_set('r', (select to_jsonb(r) from auth.unlock_user_group('gt_test', 1, 'gt-unlock1', pg_temp.ctx_int('group3')) r));
 
-    SELECT r.__user_group_id, r.__is_assignable
-    FROM auth.unlock_user_group('gt_test', 1, 'gt-unlock1', current_setting('test.gt_group3_id')::int) r
-    INTO __result_id, __result_assignable;
-
-    IF __result_id IS NOT NULL AND __result_assignable = true THEN
-        RAISE NOTICE '  PASS: group unlocked (id=%, is_assignable=%)', __result_id, __result_assignable;
-    ELSE
-        RAISE EXCEPTION '  FAIL: unlock mismatch (id=%, is_assignable=%)', __result_id, __result_assignable;
-    END IF;
-END $$;
+select pg_temp.expect_eq(jsonb_build_object('has_id', pg_temp.ctx_jsonb('r') ->> '__user_group_id' is not null
+                                          , 'is_assignable', pg_temp.ctx_jsonb('r') -> '__is_assignable')
+    , jsonb_build_object('has_id', true, 'is_assignable', true), 'group unlocked');
 
 -- ============================================================================
--- TEST 19: unlock_user_group journals action=unlocked
+-- unlock_user_group journals action=unlocked
 -- ============================================================================
-DO $$
-DECLARE
-    __journal_payload jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 19: unlock_user_group journals action=unlocked';
-
-    SELECT j.data_payload
-    FROM public.journal j
-    WHERE j.event_id = 13002
-      AND j.created_by = 'gt_test'
-      AND j.correlation_id = 'gt-unlock1'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_payload;
-
-    IF __journal_payload IS NOT NULL AND __journal_payload->>'action' = 'unlocked' THEN
-        RAISE NOTICE '  PASS: journal correct (payload=%)', __journal_payload;
-    ELSE
-        RAISE EXCEPTION '  FAIL: journal mismatch (payload=%)', __journal_payload;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select j.data_payload ->> 'action' from public.journal j
+     where j.event_id = 13002 and j.created_by = 'gt_test' and j.correlation_id = 'gt-unlock1'
+     order by j.created_at desc limit 1)
+    , 'unlocked', 'journal correct (unlocked)');
 
 -- ============================================================================
--- TEST 20: disable then lock preserves both states independently
+-- disable then lock preserves both states independently
 -- ============================================================================
-DO $$
-DECLARE
-    __is_active boolean;
-    __is_assignable boolean;
-BEGIN
-    RAISE NOTICE 'TEST 20: disable and lock are independent flags';
+select auth.disable_user_group('gt_test', 1, 'gt-combo1', pg_temp.ctx_int('group3'));
+select auth.lock_user_group('gt_test', 1, 'gt-combo2', pg_temp.ctx_int('group3'));
 
-    -- disable group3
-    PERFORM auth.disable_user_group('gt_test', 1, 'gt-combo1', current_setting('test.gt_group3_id')::int);
-    -- lock group3
-    PERFORM auth.lock_user_group('gt_test', 1, 'gt-combo2', current_setting('test.gt_group3_id')::int);
+select pg_temp.expect_eq(
+    (select jsonb_build_object('is_active', is_active, 'is_assignable', is_assignable)
+     from auth.user_group where user_group_id = pg_temp.ctx_int('group3'))
+    , jsonb_build_object('is_active', false, 'is_assignable', false), 'both disabled and locked');
 
-    SELECT ug.is_active, ug.is_assignable
-    FROM auth.user_group ug
-    WHERE ug.user_group_id = current_setting('test.gt_group3_id')::int
-    INTO __is_active, __is_assignable;
+-- enable restores is_active but keeps locked
+select auth.enable_user_group('gt_test', 1, 'gt-combo3', pg_temp.ctx_int('group3'));
 
-    IF __is_active = false AND __is_assignable = false THEN
-        RAISE NOTICE '  PASS: both disabled and locked (is_active=%, is_assignable=%)', __is_active, __is_assignable;
-    ELSE
-        RAISE EXCEPTION '  FAIL: state mismatch (is_active=%, is_assignable=%)', __is_active, __is_assignable;
-    END IF;
-
-    -- enable restores is_active but keeps locked
-    PERFORM auth.enable_user_group('gt_test', 1, 'gt-combo3', current_setting('test.gt_group3_id')::int);
-
-    SELECT ug.is_active, ug.is_assignable
-    FROM auth.user_group ug
-    WHERE ug.user_group_id = current_setting('test.gt_group3_id')::int
-    INTO __is_active, __is_assignable;
-
-    IF __is_active = true AND __is_assignable = false THEN
-        RAISE NOTICE '  PASS: enabled but still locked (is_active=%, is_assignable=%)', __is_active, __is_assignable;
-    ELSE
-        RAISE EXCEPTION '  FAIL: state mismatch after enable (is_active=%, is_assignable=%)', __is_active, __is_assignable;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('is_active', is_active, 'is_assignable', is_assignable)
+     from auth.user_group where user_group_id = pg_temp.ctx_int('group3'))
+    , jsonb_build_object('is_active', true, 'is_assignable', false), 'enabled but still locked');

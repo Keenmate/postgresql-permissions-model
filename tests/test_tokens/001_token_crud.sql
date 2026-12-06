@@ -1,631 +1,254 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- tokens created in a do block are stored in ctx in their own statement, so a failing check
+-- does not roll back the state the next cases build on
 
 -- ============================================================================
--- TEST 1: create_token returns valid token_id, uid, and expires_at
+-- create_token returns valid token_id, uid, and expires_at
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
+do $$
+declare
+    __r jsonb;
+begin
+    select to_jsonb(ct)
+    from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-01', pg_temp.ctx_bigint('target'), 'tok_test_oid', null
+        , 'password_reset', 'email', 'test_token_value_001') ct
+    into __r;
+
+    perform pg_temp.ctx_set('r', __r);
+    perform pg_temp.ctx_set('token_id', __r ->> '___token_id');
+    perform pg_temp.ctx_set('token_uid', __r ->> '___token_uid');
+end $$;
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object('has_uid', coalesce(length(pg_temp.ctx_jsonb('r') ->> '___token_uid'), 0) > 0
+                             , 'has_expires_at', pg_temp.ctx_jsonb('r') ->> '___expires_at' is not null
+                             , 'state', t.token_state_code, 'type', t.token_type_code, 'channel', t.token_channel_code
+                             , 'user_id', t.user_id)
+     from auth.token t
+     where t.token_id = pg_temp.ctx_bigint('token_id'))
+    , jsonb_build_object('has_uid', true, 'has_expires_at', true, 'state', 'valid', 'type', 'password_reset', 'channel', 'email'
+                       , 'user_id', pg_temp.ctx_bigint('target'))
+    , 'token created');
+
+-- ============================================================================
+-- create_token journals event 15001
+-- ============================================================================
+select pg_temp.expect_eq(
+    (select jsonb_build_object('token', (j.keys ->> 'token')::bigint, 'token_type', j.data_payload ->> 'token_type')
+     from public.journal j
+     where j.event_id = 15001
+       and j.created_by = 'tok_test'
+       and j.correlation_id = 'tok-test-01'
+     order by j.created_at desc
+     limit 1)
+    , jsonb_build_object('token', pg_temp.ctx_bigint('token_id'), 'token_type', 'password_reset')
+    , 'journal entry found');
+
+-- ============================================================================
+-- validate_token succeeds for valid token
+-- ============================================================================
+select pg_temp.expect_eq(
+    (select jsonb_build_object('has_id', vt.___token_id is not null, 'state', vt.___token_state_code, 'user_id', vt.___user_id)
+     from auth.validate_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-03', pg_temp.ctx_bigint('target')
+         , pg_temp.ctx_get('token_uid'), 'test_token_value_001', 'password_reset', '{"ip": "127.0.0.1"}'::jsonb, false) vt)
+    , jsonb_build_object('has_id', true, 'state', 'valid', 'user_id', pg_temp.ctx_bigint('target'))
+    , 'token validated');
+
+-- ============================================================================
+-- set_token_as_used marks token and returns correct state
+-- ============================================================================
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(st)
+                                  from auth.set_token_as_used('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-04'
+                                      , pg_temp.ctx_get('token_uid'), 'test_token_value_001', 'password_reset'
+                                      , '{"ip": "127.0.0.1"}'::jsonb) st));
+end $$;
+
+select pg_temp.expect_eq(
+    jsonb_build_object('has_id', pg_temp.ctx_jsonb('r') ->> '__token_id' is not null
+                     , 'state', pg_temp.ctx_jsonb('r') ->> '__token_state_code'
+                     , 'has_used_at', pg_temp.ctx_jsonb('r') ->> '__used_at' is not null)
+    , jsonb_build_object('has_id', true, 'state', 'used', 'has_used_at', true)
+    , 'token marked as used');
+
+-- ============================================================================
+-- validate_token fails for already-used token
+-- ============================================================================
+select pg_temp.expect_raises('select auth.validate_token(''tok_test'', {admin}, ''tok-test-05'', {target}, ''{token_uid}'', ''test_token_value_001''
+        , ''password_reset'', ''{"ip": "127.0.0.1"}''::jsonb, false)'
+    , '30002', 'validate_token correctly raised error for used token');
+
+-- ============================================================================
+-- create_token with custom expiration sets correct expires_at (1 second tolerance)
+-- ============================================================================
+select pg_temp.expect_eq(
+    (select jsonb_build_object('has_id', ct.___token_id is not null
+                             , 'expires_in_7_days', abs(extract(epoch from ct.___expires_at - (now() + interval '7 days'))) <= 1)
+     from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-06', pg_temp.ctx_bigint('target'), 'tok_test_oid', null
+         , 'email_verification', 'email', 'test_token_value_006', now() + interval '7 days') ct)
+    , jsonb_build_object('has_id', true, 'expires_in_7_days', true)
+    , 'custom expiration set');
+
+-- ============================================================================
+-- create_token with token_data stores jsonb payload
+-- ============================================================================
+do $$
+begin
+    perform pg_temp.ctx_set('token_id_7', (select ct.___token_id
+                                           from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-07'
+                                               , pg_temp.ctx_bigint('target'), 'tok_test_oid', null, 'email_verification', 'email'
+                                               , 'test_token_value_007', null
+                                               , '{"redirect_url": "https://example.com/verify", "extra": 42}'::jsonb) ct));
+end $$;
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object('redirect_url', token_data ->> 'redirect_url', 'extra', (token_data ->> 'extra')::int)
+     from auth.token
+     where token_id = pg_temp.ctx_bigint('token_id_7'))
+    , jsonb_build_object('redirect_url', 'https://example.com/verify', 'extra', 42)
+    , 'token_data stored correctly');
+
+-- ============================================================================
+-- create_token invalidates previous valid tokens of same type for same user
+-- ============================================================================
+do $$
+begin
+    perform pg_temp.ctx_set('token_id_8a', (select ct.___token_id
+                                            from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-08a'
+                                                , pg_temp.ctx_bigint('target'), 'tok_test_oid', null, 'invite', 'email'
+                                                , 'test_token_value_008a') ct));
+    perform pg_temp.ctx_set('state_8a_before', (select token_state_code from auth.token where token_id = pg_temp.ctx_bigint('token_id_8a')));
+    perform pg_temp.ctx_set('token_id_8b', (select ct.___token_id
+                                            from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-08b'
+                                                , pg_temp.ctx_bigint('target'), 'tok_test_oid', null, 'invite', 'email'
+                                                , 'test_token_value_008b') ct));
+end $$;
+
+select pg_temp.expect_eq(
+    jsonb_build_object('first_before', pg_temp.ctx_get('state_8a_before')
+                     , 'first_after', (select token_state_code from auth.token where token_id = pg_temp.ctx_bigint('token_id_8a'))
+                     , 'second', (select token_state_code from auth.token where token_id = pg_temp.ctx_bigint('token_id_8b')))
+    , jsonb_build_object('first_before', 'valid', 'first_after', 'invalid', 'second', 'valid')
+    , 'previous token invalidated');
+
+-- ============================================================================
+-- validate_token fails for non-existent token
+-- ============================================================================
+select pg_temp.expect_raises('select auth.validate_token(''tok_test'', {admin}, ''tok-test-09'', {target}, ''nonexistent_uid'', ''nonexistent_token''
+        , ''password_reset'', ''{"ip": "127.0.0.1"}''::jsonb, false)'
+    , '30005', 'validate_token correctly raised error for non-existent token');
+
+-- ============================================================================
+-- validate_token with _set_as_used=true marks token as used
+-- ============================================================================
+do $$
+declare
+    __token_id  bigint;
     __token_uid text;
-    __expires_at timestamptz;
-    __db_token auth.token;
-BEGIN
-    RAISE NOTICE 'TEST 1: create_token returns valid token_id, uid, and expires_at';
+begin
+    select ct.___token_id, ct.___token_uid
+    from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-10a', pg_temp.ctx_bigint('target'), 'tok_test_oid', null
+        , 'password_reset', 'email', 'test_token_value_010') ct
+    into __token_id, __token_uid;
 
-    SELECT ct.___token_id, ct.___token_uid, ct.___expires_at
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-01',
-        __target_id, 'tok_test_oid', null,
-        'password_reset', 'email',
-        'test_token_value_001'
-    ) ct
-    INTO __token_id, __token_uid, __expires_at;
+    perform pg_temp.ctx_set('token_id_10', __token_id);
+    perform pg_temp.ctx_set('state_10', (select vt.___token_state_code
+                                         from auth.validate_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-10b'
+                                             , pg_temp.ctx_bigint('target'), __token_uid, 'test_token_value_010', 'password_reset'
+                                             , '{"ip": "127.0.0.1"}'::jsonb, true) vt));
+end $$;
 
-    IF __token_id IS NULL THEN
-        RAISE EXCEPTION '  FAIL: create_token returned NULL token_id';
-    END IF;
-
-    IF __token_uid IS NULL OR length(__token_uid) = 0 THEN
-        RAISE EXCEPTION '  FAIL: create_token returned NULL or empty uid';
-    END IF;
-
-    IF __expires_at IS NULL THEN
-        RAISE EXCEPTION '  FAIL: create_token returned NULL expires_at';
-    END IF;
-
-    -- Verify the token exists in the database with correct state
-    SELECT * FROM auth.token WHERE token_id = __token_id INTO __db_token;
-
-    IF __db_token.token_state_code <> 'valid' THEN
-        RAISE EXCEPTION '  FAIL: expected state=valid, got %', __db_token.token_state_code;
-    END IF;
-
-    IF __db_token.token_type_code <> 'password_reset' THEN
-        RAISE EXCEPTION '  FAIL: expected type=password_reset, got %', __db_token.token_type_code;
-    END IF;
-
-    IF __db_token.token_channel_code <> 'email' THEN
-        RAISE EXCEPTION '  FAIL: expected channel=email, got %', __db_token.token_channel_code;
-    END IF;
-
-    IF __db_token.user_id <> __target_id THEN
-        RAISE EXCEPTION '  FAIL: expected user_id=%, got %', __target_id, __db_token.user_id;
-    END IF;
-
-    -- Store token data for subsequent tests
-    PERFORM set_config('test.token_id', __token_id::text, false);
-    PERFORM set_config('test.token_uid', __token_uid, false);
-
-    RAISE NOTICE '  PASS: token created (id=%, uid=%, expires_at=%, state=%, type=%, channel=%)',
-        __token_id, __token_uid, __expires_at, __db_token.token_state_code,
-        __db_token.token_type_code, __db_token.token_channel_code;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('returned', pg_temp.ctx_get('state_10')
+                     , 'db', (select token_state_code from auth.token where token_id = pg_temp.ctx_bigint('token_id_10')))
+    , jsonb_build_object('returned', 'used', 'db', 'used')
+    , 'validate_token with set_as_used=true works');
 
 -- ============================================================================
--- TEST 2: create_token journals event 15001
+-- set_token_as_failed marks token with validation_failed state
 -- ============================================================================
-DO $$
-DECLARE
-    __token_id bigint := current_setting('test.token_id')::bigint;
-    __journal_keys jsonb;
-    __journal_payload jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 2: create_token journals event 15001';
+do $$
+begin
+    perform pg_temp.ctx_set('token_uid_11', (select ct.___token_uid
+                                             from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-11a'
+                                                 , pg_temp.ctx_bigint('target'), 'tok_test_oid', null, 'password_reset', 'email'
+                                                 , 'test_token_value_011') ct));
+end $$;
 
-    SELECT j.keys, j.data_payload
-    FROM public.journal j
-    WHERE j.event_id = 15001
-      AND j.created_by = 'tok_test'
-      AND j.correlation_id = 'tok-test-01'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_keys, __journal_payload;
-
-    IF __journal_keys IS NULL THEN
-        RAISE EXCEPTION '  FAIL: No journal entry found for event 15001';
-    END IF;
-
-    IF (__journal_keys->>'token')::bigint <> __token_id THEN
-        RAISE EXCEPTION '  FAIL: journal token key mismatch (expected=%, got=%)',
-            __token_id, __journal_keys->>'token';
-    END IF;
-
-    IF __journal_payload->>'token_type' <> 'password_reset' THEN
-        RAISE EXCEPTION '  FAIL: journal payload token_type mismatch (got=%)', __journal_payload->>'token_type';
-    END IF;
-
-    RAISE NOTICE '  PASS: journal entry found (keys=%, payload=%)', __journal_keys, __journal_payload;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('state', st.__token_state_code, 'has_used_at', st.__used_at is not null)
+     from auth.set_token_as_failed('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-11b', pg_temp.ctx_get('token_uid_11')
+         , 'test_token_value_011', 'password_reset', '{"ip": "127.0.0.1", "reason": "wrong code"}'::jsonb) st)
+    , jsonb_build_object('state', 'validation_failed', 'has_used_at', true)
+    , 'token marked as failed');
 
 -- ============================================================================
--- TEST 3: validate_token succeeds for valid token
+-- expired token fails validation
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_uid text := current_setting('test.token_uid');
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 3: validate_token succeeds for valid token';
-
-    SELECT vt.___token_id, vt.___token_uid, vt.___token_state_code, vt.___user_id
-    FROM auth.validate_token(
-        'tok_test', __admin_id, 'tok-test-03',
-        __target_id, __token_uid, 'test_token_value_001',
-        'password_reset', '{"ip": "127.0.0.1"}'::jsonb, false
-    ) vt
-    INTO __result;
-
-    IF __result.___token_id IS NULL THEN
-        RAISE EXCEPTION '  FAIL: validate_token returned NULL token_id';
-    END IF;
-
-    IF __result.___token_state_code <> 'valid' THEN
-        RAISE EXCEPTION '  FAIL: expected state=valid, got %', __result.___token_state_code;
-    END IF;
-
-    IF __result.___user_id <> __target_id THEN
-        RAISE EXCEPTION '  FAIL: expected user_id=%, got %', __target_id, __result.___user_id;
-    END IF;
-
-    RAISE NOTICE '  PASS: token validated (id=%, state=%, user_id=%)',
-        __result.___token_id, __result.___token_state_code, __result.___user_id;
-END $$;
-
--- ============================================================================
--- TEST 4: set_token_as_used marks token and returns correct state
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __token_uid text := current_setting('test.token_uid');
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 4: set_token_as_used marks token and returns correct state';
-
-    SELECT st.__token_id, st.__token_uid, st.__token_state_code, st.__used_at, st.__user_id
-    FROM auth.set_token_as_used(
-        'tok_test', __admin_id, 'tok-test-04',
-        __token_uid, 'test_token_value_001', 'password_reset',
-        '{"ip": "127.0.0.1"}'::jsonb
-    ) st
-    INTO __result;
-
-    IF __result.__token_id IS NULL THEN
-        RAISE EXCEPTION '  FAIL: set_token_as_used returned NULL token_id';
-    END IF;
-
-    IF __result.__token_state_code <> 'used' THEN
-        RAISE EXCEPTION '  FAIL: expected state=used, got %', __result.__token_state_code;
-    END IF;
-
-    IF __result.__used_at IS NULL THEN
-        RAISE EXCEPTION '  FAIL: used_at should not be NULL';
-    END IF;
-
-    RAISE NOTICE '  PASS: token marked as used (id=%, state=%, used_at=%)',
-        __result.__token_id, __result.__token_state_code, __result.__used_at;
-END $$;
-
--- ============================================================================
--- TEST 5: validate_token fails for already-used token (error 52278)
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_uid text := current_setting('test.token_uid');
-    __caught boolean := false;
-BEGIN
-    RAISE NOTICE 'TEST 5: validate_token fails for already-used token';
-
-    BEGIN
-        PERFORM auth.validate_token(
-            'tok_test', __admin_id, 'tok-test-05',
-            __target_id, __token_uid, 'test_token_value_001',
-            'password_reset', '{"ip": "127.0.0.1"}'::jsonb, false
-        );
-    EXCEPTION WHEN OTHERS THEN
-        __caught := true;
-    END;
-
-    IF __caught THEN
-        RAISE NOTICE '  PASS: validate_token correctly raised error for used token';
-    ELSE
-        RAISE EXCEPTION '  FAIL: validate_token should have raised error for used token';
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 6: create_token with custom expiration sets correct expires_at
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __custom_expires timestamptz := now() + interval '7 days';
-    __token_id bigint;
+do $$
+declare
+    __token_id  bigint;
     __token_uid text;
-    __expires_at timestamptz;
-BEGIN
-    RAISE NOTICE 'TEST 6: create_token with custom expiration';
+begin
+    select ct.___token_id, ct.___token_uid
+    from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-12a', pg_temp.ctx_bigint('target'), 'tok_test_oid', null
+        , 'password_reset', 'email', 'test_token_value_012', now() + interval '1 hour') ct
+    into __token_id, __token_uid;
 
-    SELECT ct.___token_id, ct.___token_uid, ct.___expires_at
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-06',
-        __target_id, 'tok_test_oid', null,
-        'email_verification', 'email',
-        'test_token_value_006',
-        __custom_expires
-    ) ct
-    INTO __token_id, __token_uid, __expires_at;
+    -- simulate expiration
+    update auth.token
+    set expires_at       = now() - interval '1 hour'
+      , token_state_code = 'expired'
+      , updated_by       = 'tok_test'
+    where token_id = __token_id;
 
-    IF __token_id IS NULL THEN
-        RAISE EXCEPTION '  FAIL: create_token returned NULL token_id';
-    END IF;
+    perform pg_temp.ctx_set('token_uid_12', __token_uid);
+end $$;
 
-    -- The returned expires_at should match the custom value (within 1 second tolerance)
-    IF abs(extract(epoch from __expires_at - __custom_expires)) > 1 THEN
-        RAISE EXCEPTION '  FAIL: expires_at mismatch (expected=%, got=%)', __custom_expires, __expires_at;
-    END IF;
-
-    PERFORM set_config('test.token_uid_006', __token_uid, false);
-
-    RAISE NOTICE '  PASS: custom expiration set (id=%, expires_at=%)', __token_id, __expires_at;
-END $$;
+select pg_temp.expect_raises('select auth.validate_token(''tok_test'', {admin}, ''tok-test-12b'', {target}, ''{token_uid_12}'', ''test_token_value_012''
+        , ''password_reset'', ''{"ip": "127.0.0.1"}''::jsonb, false)'
+    , '30002', 'validate_token correctly raised error for expired token');
 
 -- ============================================================================
--- TEST 7: create_token with token_data stores jsonb payload
+-- validate_token with wrong user raises error
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
-    __db_token_data jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 7: create_token with token_data stores jsonb payload';
+do $$
+begin
+    perform pg_temp.ctx_set('token_uid_13', (select ct.___token_uid
+                                             from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-13a'
+                                                 , pg_temp.ctx_bigint('target'), 'tok_test_oid', null, 'password_reset', 'email'
+                                                 , 'test_token_value_013') ct));
+end $$;
 
-    SELECT ct.___token_id
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-07',
-        __target_id, 'tok_test_oid', null,
-        'email_verification', 'email',
-        'test_token_value_007',
-        null,
-        '{"redirect_url": "https://example.com/verify", "extra": 42}'::jsonb
-    ) ct
-    INTO __token_id;
-
-    SELECT token_data
-    FROM auth.token
-    WHERE token_id = __token_id
-    INTO __db_token_data;
-
-    IF __db_token_data IS NULL THEN
-        RAISE EXCEPTION '  FAIL: token_data is NULL';
-    END IF;
-
-    IF __db_token_data->>'redirect_url' <> 'https://example.com/verify' THEN
-        RAISE EXCEPTION '  FAIL: token_data redirect_url mismatch (got=%)', __db_token_data;
-    END IF;
-
-    IF (__db_token_data->>'extra')::int <> 42 THEN
-        RAISE EXCEPTION '  FAIL: token_data extra mismatch (got=%)', __db_token_data;
-    END IF;
-
-    RAISE NOTICE '  PASS: token_data stored correctly (data=%)', __db_token_data;
-END $$;
+-- admin_id as target instead of target_id
+select pg_temp.expect_raises('select auth.validate_token(''tok_test'', {admin}, ''tok-test-13b'', {admin}, ''{token_uid_13}'', ''test_token_value_013''
+        , ''password_reset'', ''{"ip": "127.0.0.1"}''::jsonb, false)'
+    , '30003', 'validate_token correctly raised error for wrong user');
 
 -- ============================================================================
--- TEST 8: create_token invalidates previous valid tokens of same type for same user
+-- duplicate token value raises error (no target user, so no invalidation)
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id_1 bigint;
-    __token_uid_1 text;
-    __token_id_2 bigint;
-    __state_1 text;
-    __state_2 text;
-BEGIN
-    RAISE NOTICE 'TEST 8: create_token invalidates previous valid tokens of same type';
+select auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-14a', null, 'tok_test_oid_dup', null
+    , 'email_verification', 'email', 'test_token_value_014_dup');
 
-    -- Create first token
-    SELECT ct.___token_id, ct.___token_uid
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-08a',
-        __target_id, 'tok_test_oid', null,
-        'invite', 'email',
-        'test_token_value_008a'
-    ) ct
-    INTO __token_id_1, __token_uid_1;
-
-    -- Verify first token is valid
-    SELECT token_state_code FROM auth.token WHERE token_id = __token_id_1 INTO __state_1;
-    IF __state_1 <> 'valid' THEN
-        RAISE EXCEPTION '  FAIL: first token should be valid, got %', __state_1;
-    END IF;
-
-    -- Create second token for same user and same type
-    SELECT ct.___token_id
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-08b',
-        __target_id, 'tok_test_oid', null,
-        'invite', 'email',
-        'test_token_value_008b'
-    ) ct
-    INTO __token_id_2;
-
-    -- First token should now be invalidated
-    SELECT token_state_code FROM auth.token WHERE token_id = __token_id_1 INTO __state_1;
-    SELECT token_state_code FROM auth.token WHERE token_id = __token_id_2 INTO __state_2;
-
-    IF __state_1 <> 'invalid' THEN
-        RAISE EXCEPTION '  FAIL: first token should be invalidated, got %', __state_1;
-    END IF;
-
-    IF __state_2 <> 'valid' THEN
-        RAISE EXCEPTION '  FAIL: second token should be valid, got %', __state_2;
-    END IF;
-
-    RAISE NOTICE '  PASS: previous token invalidated (token1=%, token2=%)', __state_1, __state_2;
-END $$;
+select pg_temp.expect_raises('select auth.create_token(''tok_test'', {admin}, ''tok-test-14b'', null, ''tok_test_oid_dup2'', null
+        , ''email_verification'', ''email'', ''test_token_value_014_dup'')'
+    , '30004', 'duplicate token value correctly raised error');
 
 -- ============================================================================
--- TEST 9: validate_token fails for non-existent token (error 52277)
+-- set_token_as_used_by_token works without providing uid
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __caught boolean := false;
-BEGIN
-    RAISE NOTICE 'TEST 9: validate_token fails for non-existent token';
+do $$
+begin
+    perform pg_temp.ctx_set('token_uid_15', (select ct.___token_uid
+                                             from auth.create_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-15a'
+                                                 , pg_temp.ctx_bigint('target'), 'tok_test_oid', null, 'password_reset', 'email'
+                                                 , 'test_token_value_015') ct));
+end $$;
 
-    BEGIN
-        PERFORM auth.validate_token(
-            'tok_test', __admin_id, 'tok-test-09',
-            __target_id, 'nonexistent_uid', 'nonexistent_token',
-            'password_reset', '{"ip": "127.0.0.1"}'::jsonb, false
-        );
-    EXCEPTION WHEN OTHERS THEN
-        __caught := true;
-    END;
-
-    IF __caught THEN
-        RAISE NOTICE '  PASS: validate_token correctly raised error for non-existent token';
-    ELSE
-        RAISE EXCEPTION '  FAIL: validate_token should have raised error for non-existent token';
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 10: validate_token with _set_as_used=true marks token as used
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
-    __token_uid text;
-    __result record;
-    __db_state text;
-BEGIN
-    RAISE NOTICE 'TEST 10: validate_token with _set_as_used=true marks token as used';
-
-    -- Create a fresh token
-    SELECT ct.___token_id, ct.___token_uid
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-10a',
-        __target_id, 'tok_test_oid', null,
-        'password_reset', 'email',
-        'test_token_value_010'
-    ) ct
-    INTO __token_id, __token_uid;
-
-    -- Validate with set_as_used=true
-    SELECT vt.___token_id, vt.___token_uid, vt.___token_state_code
-    FROM auth.validate_token(
-        'tok_test', __admin_id, 'tok-test-10b',
-        __target_id, __token_uid, 'test_token_value_010',
-        'password_reset', '{"ip": "127.0.0.1"}'::jsonb, true
-    ) vt
-    INTO __result;
-
-    IF __result.___token_state_code <> 'used' THEN
-        RAISE EXCEPTION '  FAIL: expected state=used from validate_token, got %', __result.___token_state_code;
-    END IF;
-
-    -- Verify in database
-    SELECT token_state_code FROM auth.token WHERE token_id = __token_id INTO __db_state;
-
-    IF __db_state <> 'used' THEN
-        RAISE EXCEPTION '  FAIL: expected db state=used, got %', __db_state;
-    END IF;
-
-    RAISE NOTICE '  PASS: validate_token with set_as_used=true works (state=%)', __result.___token_state_code;
-END $$;
-
--- ============================================================================
--- TEST 11: set_token_as_failed marks token with validation_failed state
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
-    __token_uid text;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 11: set_token_as_failed marks token with validation_failed state';
-
-    -- Create a fresh token
-    SELECT ct.___token_id, ct.___token_uid
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-11a',
-        __target_id, 'tok_test_oid', null,
-        'password_reset', 'email',
-        'test_token_value_011'
-    ) ct
-    INTO __token_id, __token_uid;
-
-    -- Mark as failed
-    SELECT st.__token_id, st.__token_state_code, st.__used_at
-    FROM auth.set_token_as_failed(
-        'tok_test', __admin_id, 'tok-test-11b',
-        __token_uid, 'test_token_value_011', 'password_reset',
-        '{"ip": "127.0.0.1", "reason": "wrong code"}'::jsonb
-    ) st
-    INTO __result;
-
-    IF __result.__token_state_code <> 'validation_failed' THEN
-        RAISE EXCEPTION '  FAIL: expected state=validation_failed, got %', __result.__token_state_code;
-    END IF;
-
-    IF __result.__used_at IS NULL THEN
-        RAISE EXCEPTION '  FAIL: used_at should not be NULL after failure';
-    END IF;
-
-    RAISE NOTICE '  PASS: token marked as failed (id=%, state=%, used_at=%)',
-        __result.__token_id, __result.__token_state_code, __result.__used_at;
-END $$;
-
--- ============================================================================
--- TEST 12: expired token fails validation
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
-    __token_uid text;
-    __caught boolean := false;
-BEGIN
-    RAISE NOTICE 'TEST 12: expired token fails validation';
-
-    -- Create a token with expiration in the past
-    SELECT ct.___token_id, ct.___token_uid
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-12a',
-        __target_id, 'tok_test_oid', null,
-        'password_reset', 'email',
-        'test_token_value_012',
-        now() + interval '1 hour'
-    ) ct
-    INTO __token_id, __token_uid;
-
-    -- Manually set expires_at to the past to simulate expiration
-    UPDATE auth.token
-    SET expires_at = now() - interval '1 hour',
-        token_state_code = 'expired',
-        updated_by = 'tok_test'
-    WHERE token_id = __token_id;
-
-    -- Attempt to validate the expired token
-    BEGIN
-        PERFORM auth.validate_token(
-            'tok_test', __admin_id, 'tok-test-12b',
-            __target_id, __token_uid, 'test_token_value_012',
-            'password_reset', '{"ip": "127.0.0.1"}'::jsonb, false
-        );
-    EXCEPTION WHEN OTHERS THEN
-        __caught := true;
-    END;
-
-    IF __caught THEN
-        RAISE NOTICE '  PASS: validate_token correctly raised error for expired token';
-    ELSE
-        RAISE EXCEPTION '  FAIL: validate_token should have raised error for expired token';
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 13: validate_token with wrong user raises error (52279)
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
-    __token_uid text;
-    __caught boolean := false;
-BEGIN
-    RAISE NOTICE 'TEST 13: validate_token with wrong user raises error';
-
-    -- Create a token for target user
-    SELECT ct.___token_id, ct.___token_uid
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-13a',
-        __target_id, 'tok_test_oid', null,
-        'password_reset', 'email',
-        'test_token_value_013'
-    ) ct
-    INTO __token_id, __token_uid;
-
-    -- Validate with a different user_id (admin_id instead of target_id)
-    BEGIN
-        PERFORM auth.validate_token(
-            'tok_test', __admin_id, 'tok-test-13b',
-            __admin_id, __token_uid, 'test_token_value_013',
-            'password_reset', '{"ip": "127.0.0.1"}'::jsonb, false
-        );
-    EXCEPTION WHEN OTHERS THEN
-        __caught := true;
-    END;
-
-    IF __caught THEN
-        RAISE NOTICE '  PASS: validate_token correctly raised error for wrong user';
-    ELSE
-        RAISE EXCEPTION '  FAIL: validate_token should have raised error for wrong user';
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 14: duplicate token value raises error (52276)
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
-    __caught boolean := false;
-BEGIN
-    RAISE NOTICE 'TEST 14: duplicate token value raises error';
-
-    -- Create first token with a specific value and type
-    SELECT ct.___token_id
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-14a',
-        null, 'tok_test_oid_dup', null,
-        'email_verification', 'email',
-        'test_token_value_014_dup'
-    ) ct
-    INTO __token_id;
-
-    -- Try to create another token with the same value and type (without a target user to skip invalidation)
-    BEGIN
-        PERFORM auth.create_token(
-            'tok_test', __admin_id, 'tok-test-14b',
-            null, 'tok_test_oid_dup2', null,
-            'email_verification', 'email',
-            'test_token_value_014_dup'
-        );
-    EXCEPTION WHEN OTHERS THEN
-        __caught := true;
-    END;
-
-    IF __caught THEN
-        RAISE NOTICE '  PASS: duplicate token value correctly raised error';
-    ELSE
-        RAISE EXCEPTION '  FAIL: duplicate token value should have raised error';
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 15: set_token_as_used_by_token works without providing uid
--- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'admin_id');
-    __target_id bigint := (SELECT val FROM _tok_test_data WHERE key = 'target_id');
-    __token_id bigint;
-    __token_uid text;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 15: set_token_as_used_by_token works without providing uid';
-
-    -- Create a fresh token
-    SELECT ct.___token_id, ct.___token_uid
-    FROM auth.create_token(
-        'tok_test', __admin_id, 'tok-test-15a',
-        __target_id, 'tok_test_oid', null,
-        'password_reset', 'email',
-        'test_token_value_015'
-    ) ct
-    INTO __token_id, __token_uid;
-
-    -- Use set_token_as_used_by_token (only needs token value + type, no uid)
-    SELECT st.__token_id, st.__token_state_code, st.__token_uid
-    FROM auth.set_token_as_used_by_token(
-        'tok_test', __admin_id, 'tok-test-15b',
-        'test_token_value_015', 'password_reset',
-        '{"ip": "127.0.0.1"}'::jsonb
-    ) st
-    INTO __result;
-
-    IF __result.__token_state_code <> 'used' THEN
-        RAISE EXCEPTION '  FAIL: expected state=used, got %', __result.__token_state_code;
-    END IF;
-
-    IF __result.__token_uid <> __token_uid THEN
-        RAISE EXCEPTION '  FAIL: uid mismatch (expected=%, got=%)', __token_uid, __result.__token_uid;
-    END IF;
-
-    RAISE NOTICE '  PASS: set_token_as_used_by_token works (id=%, state=%, uid=%)',
-        __result.__token_id, __result.__token_state_code, __result.__token_uid;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('state', st.__token_state_code, 'uid', st.__token_uid)
+     from auth.set_token_as_used_by_token('tok_test', pg_temp.ctx_bigint('admin'), 'tok-test-15b', 'test_token_value_015'
+         , 'password_reset', '{"ip": "127.0.0.1"}'::jsonb) st)
+    , jsonb_build_object('state', 'used', 'uid', pg_temp.ctx_get('token_uid_15'))
+    , 'set_token_as_used_by_token works');

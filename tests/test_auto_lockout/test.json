@@ -1,6 +1,4 @@
 {
   "name": "Auto-Lockout",
-  "description": "Temporary auto-lockout after repeated login failures (v2.6): sys_param config, threshold, events, window expiry, two-step email login outcomes. Calls run as svc_authenticator.",
-  "always_cleanup": true,
-  "isolation": "transaction"
+  "description": "Temporary auto-lockout after repeated login failures (v2.6): sys_param config, threshold, events, window expiry, two-step email login outcomes. Calls run as svc_authenticator."
 }

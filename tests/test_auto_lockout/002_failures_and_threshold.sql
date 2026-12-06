@@ -1,120 +1,90 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- A single failure does not lock
+-- ============================================================================
+select pg_temp.ctx_set('r', (select to_jsonb(r)
+                             from auth.create_user_login_attempt('test', pg_temp.ctx_bigint('auth_svc'), 'test-corr-02', 'email'
+                                 , 'autolock@test.com', pg_temp.ctx_bigint('user'), false) r));
+
+select pg_temp.expect_eq(
+    jsonb_build_object('event_id', pg_temp.ctx_jsonb('r') -> '__event_id'
+                     , 'failed_login_count', pg_temp.ctx_jsonb('r') -> '__failed_login_count'
+                     , 'locked_until', pg_temp.ctx_jsonb('r') -> '__locked_until'
+                     , 'is_locked', (select is_locked from auth.user_info where user_id = pg_temp.ctx_bigint('user')))
+    , jsonb_build_object('event_id', 33001, 'failed_login_count', 1, 'locked_until', null, 'is_locked', false)
+    , '1 failure counted, user not locked');
 
 -- ============================================================================
--- Test 2: a single failure does not lock
+-- Reaching the threshold locks temporarily (not the admin lock) and logs
+-- user_auto_locked
 -- ============================================================================
-DO $$
-DECLARE
-    __auth_svc_id  bigint := current_setting('test.auth_svc_id')::bigint;
-    __test_user_id bigint := current_setting('test.autolock_user_id')::bigint;
-    __r            record;
-BEGIN
-    RAISE NOTICE '';
-    RAISE NOTICE '-- Test 2: Single failure does not lock --';
+do $$
+declare
+    __r record;
+begin
+    for __i in 2..5 loop
+        select * into __r
+        from auth.create_user_login_attempt('test', pg_temp.ctx_bigint('auth_svc'), 'test-corr-03', 'email'
+            , 'autolock@test.com', pg_temp.ctx_bigint('user'), false);
+    end loop;
+    perform pg_temp.ctx_set('r', to_jsonb(__r));
+end $$;
 
-    SELECT * INTO __r
-    FROM auth.create_user_login_attempt('test', __auth_svc_id, 'test-corr-02', 'email', 'autolock@test.com', __test_user_id, false);
+select pg_temp.expect_eq(
+    jsonb_build_object('event_id', (pg_temp.ctx_jsonb('r') ->> '__event_id')::int
+                     , 'locked_until', (pg_temp.ctx_jsonb('r') ->> '__locked_until')::timestamptz)
+    , jsonb_build_object('event_id', 33004, 'locked_until', now() + interval '15 minutes')
+    , '5th failure returned 33004, locked until now()+15m');
 
-    IF __r.__event_id = 33001 AND __r.__failed_login_count = 1 AND __r.__locked_until IS NULL
-        AND NOT (SELECT is_locked FROM auth.user_info WHERE user_id = __test_user_id) THEN
-        RAISE NOTICE 'PASS: 1 failure counted, user not locked';
-    ELSE
-        RAISE EXCEPTION 'FAIL: after 1 failure: %', row_to_json(__r);
-    END IF;
-END $$;
+select pg_temp.expect_eq((select is_locked from auth.user_info where user_id = pg_temp.ctx_bigint('user'))
+    , false, 'admin lock is_locked untouched');
 
--- ============================================================================
--- Test 3: reaching the threshold locks temporarily (not the admin lock) and
---         logs user_auto_locked
--- ============================================================================
-DO $$
-DECLARE
-    __auth_svc_id  bigint := current_setting('test.auth_svc_id')::bigint;
-    __test_user_id bigint := current_setting('test.autolock_user_id')::bigint;
-    __r            record;
-BEGIN
-    RAISE NOTICE '';
-    RAISE NOTICE '-- Test 3: Threshold triggers auto-lock --';
-
-    FOR __i IN 2..5 LOOP
-        SELECT * INTO __r
-        FROM auth.create_user_login_attempt('test', __auth_svc_id, 'test-corr-03', 'email', 'autolock@test.com', __test_user_id, false);
-    END LOOP;
-
-    IF __r.__event_id <> 33004 OR __r.__locked_until IS DISTINCT FROM now() + interval '15 minutes' THEN
-        RAISE EXCEPTION 'FAIL: 5th failure should lock for 15 minutes: %', row_to_json(__r);
-    END IF;
-    RAISE NOTICE 'PASS: 5th failure returned 33004, locked until now()+15m';
-
-    IF (SELECT is_locked FROM auth.user_info WHERE user_id = __test_user_id) THEN
-        RAISE EXCEPTION 'FAIL: auto-lock must not set the admin lock is_locked';
-    END IF;
-    RAISE NOTICE 'PASS: admin lock is_locked untouched';
-
-    IF EXISTS(SELECT 1 FROM auth.user_event ue
-              WHERE ue.target_user_id = __test_user_id
-                AND ue.event_type_code = 'user_auto_locked'
-                AND ue.correlation_id = 'test-corr-03') THEN
-        RAISE NOTICE 'PASS: user_auto_locked event logged';
-    ELSE
-        RAISE EXCEPTION 'FAIL: user_auto_locked event not found';
-    END IF;
-END $$;
+select pg_temp.expect_true(exists(select
+                                  from auth.user_event ue
+                                  where ue.target_user_id = pg_temp.ctx_bigint('user')
+                                    and ue.event_type_code = 'user_auto_locked'
+                                    and ue.correlation_id = 'test-corr-03')
+    , 'user_auto_locked event logged');
 
 -- ============================================================================
--- Test 4: attempts while locked do not lock again or count
+-- Attempts while locked do not lock again or count
 -- ============================================================================
-DO $$
-DECLARE
-    __auth_svc_id  bigint := current_setting('test.auth_svc_id')::bigint;
-    __test_user_id bigint := current_setting('test.autolock_user_id')::bigint;
-    __r            record;
-    __event_count  int;
-BEGIN
-    RAISE NOTICE '';
-    RAISE NOTICE '-- Test 4: Already locked — no duplicate event --';
+do $$
+declare
+    __r record;
+begin
+    for __i in 1..3 loop
+        select * into __r
+        from auth.create_user_login_attempt('test', pg_temp.ctx_bigint('auth_svc'), 'test-corr-04', 'email'
+            , 'autolock@test.com', pg_temp.ctx_bigint('user'), false);
+    end loop;
+    perform pg_temp.ctx_set('r', to_jsonb(__r));
+end $$;
 
-    FOR __i IN 1..3 LOOP
-        SELECT * INTO __r
-        FROM auth.create_user_login_attempt('test', __auth_svc_id, 'test-corr-04', 'email', 'autolock@test.com', __test_user_id, false);
-    END LOOP;
-
-    SELECT count(*) INTO __event_count
-    FROM auth.user_event
-    WHERE target_user_id = __test_user_id AND event_type_code = 'user_auto_locked';
-
-    IF __r.__event_id = 33004 AND __event_count = 1
-        AND (SELECT lockout_count FROM auth.user_login_state WHERE user_id = __test_user_id) = 1 THEN
-        RAISE NOTICE 'PASS: No duplicate user_auto_locked event (count = %), lockout not escalated', __event_count;
-    ELSE
-        RAISE EXCEPTION 'FAIL: outcome %, user_auto_locked events %', __r.__event_id, __event_count;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('event_id', pg_temp.ctx_jsonb('r') -> '__event_id'
+                     , 'auto_locked_events', (select count(*)
+                                              from auth.user_event
+                                              where target_user_id = pg_temp.ctx_bigint('user')
+                                                and event_type_code = 'user_auto_locked')
+                     , 'lockout_count', (select lockout_count from auth.user_login_state where user_id = pg_temp.ctx_bigint('user')))
+    , jsonb_build_object('event_id', 33004, 'auto_locked_events', 1, 'lockout_count', 1)
+    , 'No duplicate user_auto_locked event, lockout not escalated');
 
 -- ============================================================================
--- Test 5: old failures outside the window are not counted
+-- Old failures outside the window are not counted
 -- ============================================================================
-DO $$
-DECLARE
-    __auth_svc_id  bigint := current_setting('test.auth_svc_id')::bigint;
-    __test_user_id bigint := current_setting('test.autolock_user_id')::bigint;
-    __r            record;
-BEGIN
-    RAISE NOTICE '';
-    RAISE NOTICE '-- Test 5: Window expiry — old failures not counted --';
+update auth.user_login_state
+set locked_until = null, failed_login_count = 4, last_failed_login_at = now() - interval '20 minutes'
+where user_id = pg_temp.ctx_bigint('user');
 
-    UPDATE auth.user_login_state
-    SET locked_until = null, failed_login_count = 4, last_failed_login_at = now() - interval '20 minutes'
-    WHERE user_id = __test_user_id;
+select pg_temp.ctx_set('r', (select to_jsonb(r)
+                             from auth.create_user_login_attempt('test', pg_temp.ctx_bigint('auth_svc'), 'test-corr-05', 'email'
+                                 , 'autolock@test.com', pg_temp.ctx_bigint('user'), false) r));
 
-    SELECT * INTO __r
-    FROM auth.create_user_login_attempt('test', __auth_svc_id, 'test-corr-05', 'email', 'autolock@test.com', __test_user_id, false);
+select pg_temp.expect_eq(
+    jsonb_build_object('event_id', pg_temp.ctx_jsonb('r') -> '__event_id'
+                     , 'failed_login_count', pg_temp.ctx_jsonb('r') -> '__failed_login_count')
+    , jsonb_build_object('event_id', 33001, 'failed_login_count', 1)
+    , 'Old failures outside window not counted — user still unlocked');
 
-    IF __r.__event_id = 33001 AND __r.__failed_login_count = 1 THEN
-        RAISE NOTICE 'PASS: Old failures outside window not counted — user still unlocked';
-    ELSE
-        RAISE EXCEPTION 'FAIL: expected failure 1 without lock, got %', row_to_json(__r);
-    END IF;
-
-    UPDATE auth.user_login_state SET failed_login_count = 0, lockout_count = 0 WHERE user_id = __test_user_id;
-END $$;
+update auth.user_login_state set failed_login_count = 0, lockout_count = 0 where user_id = pg_temp.ctx_bigint('user');

@@ -4,7 +4,7 @@ Open items not yet scheduled into an update script or a test pass. Each item say
 Close an item by striking it through with the commit or version that fixed it.
 
 Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `5f188e7`, `bd2d5b3`,
-`d121a3f`; `@users` 2026-12-06). That rework changed style only, so everything below is still as described.
+`d121a3f`; `@users`, `@authentication`, `@groups` 2026-12-06). That rework changed style only, so everything below is still as described.
 
 ## Product bugs
 
@@ -22,6 +22,14 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
   `users.update_user_data` in tenant 1, while `auth.get_user_data` checks `users.get_data` in `_tenant_id`.
   The tenant-1 check is probably the v2.9 "global user state" rule; then `_tenant_id` is dead and
   `get_user_data` is the odd one out. Decide which is intended.
+- **B-04 An expired token still validates once.** `auth.validate_token` (`025_functions_auth_token.sql:253`)
+  checks only `token_state_code = 'valid'`, never `expires_at`; `unsecure.expire_tokens` runs at the end
+  of `validate_token` / in `create_token`, i.e. after the lookup. A token past `expires_at` with no token
+  call since passes validation. The lookup's user filter is a no-op (`(... = _target_user_id) or true`)
+  and the `select into` has no `order by`; the 30003 wrong-user check after the lookup still catches it.
+  `test_tokens` "expired" sets the state by hand, so it never sees this.
+- **B-05 Duplicate global MFA policy fails on the raw constraint** (23505) instead of a domain error
+  (`test_mfa_policy` 009).
 
 ## Untested functions and paths
 
@@ -46,6 +54,23 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
 - **G-09 `auth.has_permission` for a disabled or locked user** is never called
   (`test_disabled_locked_users` only tests `unsecure.recalculate_user_permissions`); nor what
   `enable_user` / `unlock_user` do to the cache.
+- **G-11 Tokens:** no caller without `tokens.*`, `set_token_as_failed_by_token` never called, the 15002
+  journal entry not checked, a duplicate token value for the same target user goes through silently
+  (earlier token invalidated first) - intended?
+- **G-12 MFA:** reuse of a recovery code and of a used/failed token is never tried; `test_mfa` 008 claims
+  expired and wrong-type tokens but tests neither; the 5th MFA failure's `user_auto_locked` event and lock
+  length are not checked (`test_audit_authentication` 8).
+- **G-13 Lockout:** "attempts while locked don't count" never checks `failed_login_count`; window edge and
+  the 24h decay are not tested (`test_auto_lockout`); `update_sys_param` permission path never runs
+  (called as user 1 in `test_audit_authentication`).
+- **G-14 Groups:** deleting a system group is never refused in a test; `set_user_group_as_hybrid` "keeps
+  mappings" on a group without mappings and `set_user_group_as_internal` "removes non-manual members"
+  without any (`test_group_types`); a mapping still adding a user after v2.20 (`test_audit_default_groups`,
+  whose "owner marks B Everyone default" block never runs since the column is gone).
+- **G-15 Platform groups:** a tenant-1 user with only `platform.read_platform_objects`, and who may call
+  `update_tenant_platform_access`, are not tested; the 32001 denials don't check that nothing changed.
+- **G-16 Group sync:** `groups.sync_members` held outside tenant 1 is never tried; "alice claims the user
+  the sync created" checks only the outcome, not the user id.
 - **G-10 `test_audit_global_user_state` 002** only checks that the tenant-1 admin's and self-service
   calls don't raise; apart from the delete, nothing confirms they took effect. The tenant-1 admin never
   calls `verify_user_identity`, `update_user_preferences` or `disable_mfa`.
@@ -68,6 +93,11 @@ only; switch the callers to a dedicated user with an explicit perm set and add a
 | `test_disabled_locked_users` | disable/lock/enable/unlock_user (the test is about the cache, not the permission) |
 | `test_user_blacklist` | user creation (`register_user`, `ensure_user_info`, `create_user_info`, ...): a real caller might get a permission error before 33018 |
 | `test_service_user_info` | `create_service_user_info` (column mapping only; no case for a caller without permission) |
+| `test_group_crud` | every call: create/update/delete group, members, mappings, assign/unassign, group permission reads |
+| `test_group_types` | every call: set external/hybrid/internal, create_external_user_group, enable/disable/lock/unlock |
+| `test_auth_group_member_tenant` | every call, incl. `can_manage_user_group` ("tenant owner" case only shows user 1) |
+| `test_mfa` | every call (enroll, confirm, status, challenge, attempt, disable) |
+| `test_mfa_policy` | every call (create/delete/get policies, reset_mfa, is_mfa_required) |
 | `test_tenant_soft_delete` | every call (delete/restore/purge only tested for state; denial is covered for a tenant-B admin in `test_audit_tenancy`) |
 
 ## Weak or misleading tests
@@ -112,6 +142,19 @@ only; switch the callers to a dedicated user with an explicit perm set and add a
 - `test_audit_preprovisioning`: rejected logins (Dan with another oid, Gina) check only the outcome code,
   not that no identity or user was created; Ivy never logs in.
 - `test_disabled_locked_users`: "can recalculate after re-enable/unlock" checks only that nothing raises.
+- `test_group_crud`: permission reads check `>= 1`, not which permission; create/update/member checks
+  look at the id only (flags and member rows never read).
+- `test_auth_group_member_tenant`: member/tenant lists check `>= 1`; setup uses `on conflict do nothing`
+  (may reuse leftovers).
+- `test_mfa_policy`: filter cases check `>= 1` per filter (an unfiltered result passes); hash checks
+  compare the first code only.
+- `test_mfa`: event checks match user + event type only (no correlation id or count).
+- `test_audit_rules`: rebuilds via `unsecure.recalculate_*` directly; `get_rules` mapping count depends
+  on file order; journal checks read only the first condition value.
+- `test_audit_platform_groups`: "a platform group outside tenant 1" only proves the table constraint
+  (raw `update`); the journal case takes the newest 13001 row, not the group it created.
+- `test_audit_authentication`: test.json says "never user 1" but `update_sys_param` and MFA enrollment run
+  as user 1; case 6 "persisted" checks only the unknown-email event.
 - `test_cross_tenant_access`: get_perm_sets setup links an arbitrary permission (`limit 1`).
 
 ## Test infrastructure

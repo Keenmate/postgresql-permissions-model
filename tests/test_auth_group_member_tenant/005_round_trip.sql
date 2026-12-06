@@ -1,32 +1,19 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 11: Re-add and verify round-trip works
+-- Re-add and verify round-trip works: add member, check tenant, remove member
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_agmt.user_id')::bigint;
-    __target_id bigint := current_setting('test_agmt.target_id')::bigint;
-    __group_id int := current_setting('test_agmt.group_id')::int;
-    __member_id bigint;
+do $$
+declare
+    __member_id    bigint;
     __tenant_count int;
-BEGIN
-    RAISE NOTICE 'TEST 11: Full round-trip - add member, check tenant, remove member';
+begin
+    select __user_group_member_id into __member_id
+    from auth.create_user_group_member('test_agmt', pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_int('group'), pg_temp.ctx_bigint('target'));
 
-    -- Add
-    SELECT __user_group_member_id INTO __member_id
-    FROM auth.create_user_group_member('test_agmt', __user_id, 'test-agmt-corr', __group_id, __target_id);
+    select count(*) into __tenant_count
+    from auth.get_user_available_tenants(pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_bigint('target'));
 
-    -- Check tenant visible
-    SELECT count(*) INTO __tenant_count
-    FROM auth.get_user_available_tenants(__user_id, 'test-agmt-corr', __target_id);
+    perform auth.delete_user_group_member('test_agmt', pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_int('group'), pg_temp.ctx_bigint('target'));
 
-    -- Remove
-    PERFORM auth.delete_user_group_member('test_agmt', __user_id, 'test-agmt-corr', __group_id, __target_id);
-
-    IF __member_id IS NOT NULL AND __tenant_count >= 1 THEN
-        RAISE NOTICE '  PASS: Round-trip complete (member_id=%, tenants=%)', __member_id, __tenant_count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Round-trip failed (member_id=%, tenants=%)', __member_id, __tenant_count;
-    END IF;
-END $$;
+    perform pg_temp.expect_eq(jsonb_build_object('member', __member_id is not null, 'tenants', __tenant_count >= 1)
+        , jsonb_build_object('member', true, 'tenants', true), 'Round-trip complete');
+end $$;

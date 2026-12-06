@@ -1,48 +1,17 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- auth.get_user_available_tenants returns tenants for member
+-- ============================================================================
+select pg_temp.expect_true(
+    (select count(*) from auth.get_user_available_tenants(pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_bigint('target'))) >= 1
+    , 'Found available tenant(s) for target user');
 
 -- ============================================================================
--- TEST 4: auth.get_user_available_tenants returns tenants for member
+-- auth.get_user_available_tenants returns correct columns
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_agmt.user_id')::bigint;
-    __target_id bigint := current_setting('test_agmt.target_id')::bigint;
-    __count int;
-BEGIN
-    RAISE NOTICE 'TEST 4: auth.get_user_available_tenants - returns tenants for user';
-
-    SELECT count(*) INTO __count
-    FROM auth.get_user_available_tenants(__user_id, 'test-agmt-corr', __target_id);
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: Found % available tenant(s) for target user', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected >= 1 tenant, found %', __count;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 5: auth.get_user_available_tenants returns correct columns
--- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint := current_setting('test_agmt.user_id')::bigint;
-    __target_id bigint := current_setting('test_agmt.target_id')::bigint;
-    __rec record;
-BEGIN
-    RAISE NOTICE 'TEST 5: auth.get_user_available_tenants - correct column values';
-
-    SELECT * INTO __rec
-    FROM auth.get_user_available_tenants(__user_id, 'test-agmt-corr', __target_id)
-    LIMIT 1;
-
-    IF __rec.__tenant_id IS NOT NULL
-        AND __rec.__tenant_uuid IS NOT NULL
-        AND __rec.__tenant_code IS NOT NULL
-        AND __rec.__tenant_title IS NOT NULL THEN
-        RAISE NOTICE '  PASS: tenant_id=%, code=%, title=%', __rec.__tenant_id, __rec.__tenant_code, __rec.__tenant_title;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Some columns are null (id=%, uuid=%, code=%, title=%)',
-            __rec.__tenant_id, __rec.__tenant_uuid, __rec.__tenant_code, __rec.__tenant_title;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('id', t.__tenant_id is not null, 'uuid', t.__tenant_uuid is not null
+                             , 'code', t.__tenant_code is not null, 'title', t.__tenant_title is not null)
+     from auth.get_user_available_tenants(pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_bigint('target')) t
+     limit 1)
+    , jsonb_build_object('id', true, 'uuid', true, 'code', true, 'title', true)
+    , 'tenant_id, uuid, code and title are filled');

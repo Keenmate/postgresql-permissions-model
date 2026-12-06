@@ -1,5 +1,3 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- SETUP (provisioning as system)
 --   provider gs_aad: group mapping + sync
@@ -8,20 +6,16 @@ set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, 
 --     "Product owners"   synced picker list, mapped to Azure o1, o2, o3,
 --                        grants nothing
 --   svc_group_syncer (6) runs the sync, svc_authenticator (3) logs users in
+--
+-- context keys: abc, g, po, m_abc, m_o1, m_o2, m_o3
 -- ============================================================================
-create temp table if not exists _gs (key text primary key, val bigint);
-
 do $$
 declare
     __abc int;
     __g   int;
     __po  int;
+    __m   record;
 begin
-    raise notice '';
-    raise notice '=================================================================';
-    raise notice 'Audit: external group sync - Starting';
-    raise notice '=================================================================';
-
     insert into auth.provider (created_by, updated_by, code, is_active, allows_group_mapping, allows_group_sync)
     values ('gs', 'gs', 'gs_aad', true, true, true);
 
@@ -42,11 +36,13 @@ begin
     perform auth.create_user_group_mapping('gs', 1, 'gs', __po, 'gs_aad', 'o3', 'Azure O3', _tenant_id := __abc);
     update auth.user_group set is_synced = true, create_missing_users_on_sync = true where user_group_id = __po;
 
-    insert into _gs values ('abc', __abc), ('g', __g), ('po', __po);
-    insert into _gs select 'm_' || mapped_object_id, user_group_mapping_id from auth.user_group_mapping
-    where user_group_id in (__g, __po);
-
-    raise notice 'PASS: setup (ABC=%, ABC Azure users=%, Product owners=%)', __abc, __g, __po;
+    perform pg_temp.ctx_set('abc', __abc);
+    perform pg_temp.ctx_set('g', __g);
+    perform pg_temp.ctx_set('po', __po);
+    for __m in select mapped_object_id, user_group_mapping_id from auth.user_group_mapping where user_group_id in (__g, __po)
+    loop
+        perform pg_temp.ctx_set('m_' || __m.mapped_object_id, __m.user_group_mapping_id);
+    end loop;
 end $$;
 
 -- what the syncer read from Azure: replaces the staged members of one mapping
@@ -55,7 +51,7 @@ create or replace function pg_temp.gs_stage(_mapped text, _names text[]) returns
 as
 $$
 declare
-    __m int := (select val from _gs where key = 'm_' || _mapped);
+    __m int := pg_temp.ctx_int('m_' || _mapped);
 begin
     delete from stage.external_group_member where user_group_mapping_id = __m;
     insert into stage.external_group_member (created_by, user_group_id, user_group_mapping_id, member_upn, member_display_name, member_email)
@@ -72,7 +68,7 @@ $$
     select coalesce(string_agg(distinct split_part(ui.username, '@', 1), ',' order by split_part(ui.username, '@', 1)), '-')
     from auth.user_group_member ugm
              inner join auth.user_info ui on ui.user_id = ugm.user_id
-    where ugm.user_group_id = (select val from _gs where key = _group_key)
+    where ugm.user_group_id = pg_temp.ctx_int(_group_key)
 $$;
 
 create or replace function pg_temp.gs_tenant_members() returns text
@@ -82,7 +78,7 @@ $$
     select coalesce(string_agg(distinct split_part(ui.username, '@', 1), ',' order by split_part(ui.username, '@', 1)), '-')
     from auth.tenant_memberships tm
              inner join auth.user_info ui on ui.user_id = tm.user_id
-    where tm.tenant_id = (select val from _gs where key = 'abc')
+    where tm.tenant_id = pg_temp.ctx_int('abc')
       and ui.username like '%@gs.com'
 $$;
 
@@ -99,18 +95,5 @@ begin
         perform auth.ensure_groups_and_permissions('gs', 3, 'gs', __r.__user_id, 'gs_aad', _groups, null);
     end if;
     return __r.__outcome_code;
-end;
-$$;
-
-create or replace function pg_temp.gs_is(_what text, _actual text, _expected text) returns void
-    language plpgsql
-as
-$$
-begin
-    if _actual is not distinct from _expected then
-        raise notice 'PASS: %', _what;
-    else
-        raise notice 'FAIL: % - expected %, got %', _what, _expected, _actual;
-    end if;
 end;
 $$;

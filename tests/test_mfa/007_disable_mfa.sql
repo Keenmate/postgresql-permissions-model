@@ -1,48 +1,19 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- Test 7: Disable MFA deletes the record
+-- Disable MFA deletes the record
 -- ============================================================================
-DO $$
-DECLARE
-    __test_user_id bigint := current_setting('test.mfa_user_id')::bigint;
-    __mfa_exists   boolean;
-BEGIN
-    RAISE NOTICE '';
-    RAISE NOTICE '-- Test 7: Disable MFA --';
+do $$
+begin
+    perform auth.disable_mfa('test', 1, 'test-corr-mfa-07', pg_temp.ctx_bigint('mfa_user'), 'totp');
+end $$;
 
-    -- Disable MFA
-    PERFORM auth.disable_mfa('test', 1, 'test-corr-mfa-07', __test_user_id, 'totp');
+select pg_temp.expect_false(exists(select from auth.user_mfa um
+                                   where um.user_id = pg_temp.ctx_bigint('mfa_user') and um.mfa_type_code = 'totp')
+    , 'MFA record deleted after disable');
 
-    -- Verify record is deleted
-    SELECT EXISTS(
-        SELECT 1 FROM auth.user_mfa um
-        WHERE um.user_id = __test_user_id AND um.mfa_type_code = 'totp'
-    ) INTO __mfa_exists;
+select pg_temp.expect_true(exists(select from auth.user_event ue
+                                  where ue.target_user_id = pg_temp.ctx_bigint('mfa_user')
+                                    and ue.event_type_code = 'mfa_disabled')
+    , 'mfa_disabled event logged');
 
-    IF NOT __mfa_exists THEN
-        RAISE NOTICE 'PASS: MFA record deleted after disable';
-    ELSE
-        RAISE EXCEPTION 'FAIL: MFA record should be deleted after disable';
-    END IF;
-
-    -- Verify mfa_disabled event was logged
-    IF EXISTS(
-        SELECT 1 FROM auth.user_event ue
-        WHERE ue.target_user_id = __test_user_id
-          AND ue.event_type_code = 'mfa_disabled'
-    ) THEN
-        RAISE NOTICE 'PASS: mfa_disabled event logged';
-    ELSE
-        RAISE EXCEPTION 'FAIL: mfa_disabled event not found';
-    END IF;
-
-    -- Verify get_mfa_status returns empty
-    IF NOT EXISTS(
-        SELECT 1 FROM auth.get_mfa_status(1, 'test-corr-mfa-07s', __test_user_id)
-    ) THEN
-        RAISE NOTICE 'PASS: get_mfa_status returns empty after disable';
-    ELSE
-        RAISE EXCEPTION 'FAIL: get_mfa_status should return empty after disable';
-    END IF;
-END $$;
+select pg_temp.expect_count('select from auth.get_mfa_status(1, ''test-corr-mfa-07s'', {mfa_user})'
+    , 0, 'get_mfa_status returns empty after disable');

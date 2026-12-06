@@ -1,5 +1,3 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- SETUP
 --   alice    : email user (password hash 'HASH_ALICE'), registered by svc_registrator
@@ -8,6 +6,8 @@ set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, 
 --   auth_svc : seeded svc_authenticator - caller for the login functions
 -- Every call in a transaction-mode suite sees the same now(), so the tests move
 -- locked_until / last_failed_login_at back instead of waiting.
+--
+-- context keys: auth_svc, alice, bob, admin
 -- ============================================================================
 do $$
 declare
@@ -17,11 +17,6 @@ declare
     __bob_id         bigint;
     __admin_id       bigint;
 begin
-    raise notice '';
-    raise notice '=================================================================';
-    raise notice 'Audit 02: authentication outcomes and lockout - Starting';
-    raise notice '=================================================================';
-
     select r.__user_id
     from auth.register_user('audit02', __registrator_id, 'audit02-setup', 'alice.audit02@test.com', 'HASH_ALICE', 'Alice') r
     into __alice_id;
@@ -39,15 +34,11 @@ begin
     returning user_id into __admin_id;
     perform unsecure.assign_permission_as_system(null::integer, __admin_id, 'full_admin');
 
-    if __alice_id is null or __bob_id is null then
-        raise exception 'SETUP FAIL: alice=% bob=%', __alice_id, __bob_id;
-    end if;
+    perform pg_temp.assert_not_null(__alice_id, 'setup: alice registered');
+    perform pg_temp.assert_not_null(__bob_id, 'setup: bob logged in through audit02_idp');
 
-    create temp table if not exists _a02 (key text primary key, val text);
-    delete from _a02;
-    insert into _a02 values
-        ('auth_svc_id', __auth_svc_id::text), ('alice_id', __alice_id::text),
-        ('bob_id', __bob_id::text), ('admin_id', __admin_id::text);
-
-    raise notice 'SETUP: auth_svc=%, alice=%, bob=%, admin=%', __auth_svc_id, __alice_id, __bob_id, __admin_id;
+    perform pg_temp.ctx_set('auth_svc', __auth_svc_id);
+    perform pg_temp.ctx_set('alice', __alice_id);
+    perform pg_temp.ctx_set('bob', __bob_id);
+    perform pg_temp.ctx_set('admin', __admin_id);
 end $$;
