@@ -1,78 +1,29 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- event_message FK to const.language enforced
+-- ============================================================================
+select pg_temp.expect_true(
+    exists(select
+           from information_schema.table_constraints
+           where constraint_name = 'fk_event_message_language'
+             and table_schema = 'const'
+             and table_name = 'event_message')
+    , 'FK constraint fk_event_message_language exists');
 
 -- ============================================================================
--- TEST 20: event_message FK enforcement
+-- Journal entries created for language/translation operations
 -- ============================================================================
-DO $$
-DECLARE
-    __fk_exists boolean;
-BEGIN
-    RAISE NOTICE 'TEST 20: event_message FK to const.language enforced';
-
-    SELECT exists(
-        SELECT 1
-        FROM information_schema.table_constraints
-        WHERE constraint_name = 'fk_event_message_language'
-          AND table_schema = 'const'
-          AND table_name = 'event_message'
-    ) INTO __fk_exists;
-
-    IF __fk_exists THEN
-        RAISE NOTICE '  PASS: FK constraint fk_event_message_language exists';
-    ELSE
-        RAISE EXCEPTION '  FAIL: FK constraint not found';
-    END IF;
-END $$;
+select pg_temp.expect_true(
+    (select count(*)
+     from public.journal
+     where correlation_id like 'test-corr-%'
+       and event_id between 20001 and 21999) >= 5
+    , 'At least 5 journal entries found');
 
 -- ============================================================================
--- TEST 21: Journal entries were created for operations
+-- Error handling
 -- ============================================================================
-DO $$
-DECLARE
-    __journal_count int;
-BEGIN
-    RAISE NOTICE 'TEST 21: Journal entries created for language/translation operations';
+select pg_temp.expect_raises('select public.update_language(''test'', 1, ''test-corr-err1'', ''xx_nonexistent'')'
+    , '37001', 'Language not found on update');
 
-    SELECT count(*) INTO __journal_count
-    FROM journal
-    WHERE correlation_id LIKE 'test-corr-%'
-      AND event_id BETWEEN 20001 AND 21999;
-
-    IF __journal_count >= 5 THEN
-        RAISE NOTICE '  PASS: % journal entries found', __journal_count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected >= 5 journal entries, found %', __journal_count;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 22: Error handling - language not found
--- ============================================================================
-DO $$
-BEGIN
-    RAISE NOTICE 'TEST 22: Error 37001 - language not found on update';
-
-    BEGIN
-        PERFORM public.update_language('test', 1, 'test-corr-err1', 'xx_nonexistent');
-        RAISE EXCEPTION '  FAIL: Should have raised exception for nonexistent language';
-    EXCEPTION
-        WHEN SQLSTATE '37001' THEN
-            RAISE NOTICE '  PASS: Correctly raised error 37001';
-    END;
-END $$;
-
--- ============================================================================
--- TEST 23: Error handling - translation not found
--- ============================================================================
-DO $$
-BEGIN
-    RAISE NOTICE 'TEST 23: Error 37002 - translation not found on update';
-
-    BEGIN
-        PERFORM public.update_translation('test', 1, 'test-corr-err2', 999999, 'nonexistent');
-        RAISE EXCEPTION '  FAIL: Should have raised exception for nonexistent translation';
-    EXCEPTION
-        WHEN SQLSTATE '37002' THEN
-            RAISE NOTICE '  PASS: Correctly raised error 37002';
-    END;
-END $$;
+select pg_temp.expect_raises('select public.update_translation(''test'', 1, ''test-corr-err2'', 999999, ''nonexistent'')'
+    , '37002', 'Translation not found on update');

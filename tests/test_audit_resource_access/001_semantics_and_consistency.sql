@@ -1,123 +1,113 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- Every candidate: has_resource_access gives the expected answer, and
 -- filter_accessible_resources and get_resource_access_flags agree with it.
 -- ============================================================================
-do $$
+
+-- U's read access to one candidate (a key, or a path when _path is set)
+create or replace function pg_temp.d14_has(_type text, _id jsonb, _path text) returns boolean
+    language sql
+as
+$$
+select auth.has_resource_access(pg_temp.ctx_bigint('u'), 'c', _type, _id, 'read', pg_temp.ctx_int('t'), false, _path);
+$$;
+
+-- filter_accessible_resources and get_resource_access_flags give the same answer as has_resource_access
+create or replace function pg_temp.d14_agree(_type text, _id jsonb, _path text) returns void
+    language plpgsql
+as
+$$
 declare
-    __t    int    := pg_temp.d14('t')::int;
-    __u    bigint := pg_temp.d14('u')::bigint;
-    __e    record;
-    __has  boolean;
-    __flt  boolean;
-    __flg  boolean;
+    __t   int    := pg_temp.ctx_int('t');
+    __u   bigint := pg_temp.ctx_bigint('u');
+    __has boolean := pg_temp.d14_has(_type, _id, _path);
+    __flt boolean;
+    __flg boolean;
 begin
-    raise notice '';
-    raise notice '--- 001: semantics, single check vs bulk functions ---';
+    if _path is null then
+        __flt := exists(select from auth.filter_accessible_resources(__u, 'c', _type, array[_id], 'read', __t) f
+                        where f.__resource_id = _id);
+    else
+        __flt := exists(select from auth.filter_accessible_resources(__u, 'c', _type, null, 'read', __t, array[_path]) f
+                        where f.__resource_id = jsonb_build_object('path', _path));
+    end if;
+    __flg := exists(select from auth.get_resource_access_flags(__u, 'c', _type, case when _path is null then _id end, __t, _path) f
+                    where f.__access_flag = 'read');
 
-    for __e in select * from _d14_expect loop
-        __has := auth.has_resource_access(__u, 'c', __e.resource_type, __e.resource_id, 'read', __t, false, __e.resource_path);
+    perform pg_temp.expect_eq(jsonb_build_object('filter', __flt, 'flags', __flg), jsonb_build_object('filter', __has, 'flags', __has)
+        , format('%s %s %s - filter and flags agree', _type, _id, coalesce(_path, '')));
+end;
+$$;
 
-        if __e.resource_path is null then
-            __flt := exists(select from auth.filter_accessible_resources(__u, 'c', __e.resource_type, array[__e.resource_id], 'read', __t) f
-                            where f.__resource_id = __e.resource_id);
-        else
-            __flt := exists(select from auth.filter_accessible_resources(__u, 'c', __e.resource_type, null, 'read', __t, array[__e.resource_path]) f
-                            where f.__resource_id = jsonb_build_object('path', __e.resource_path));
-        end if;
-
-        __flg := exists(select from auth.get_resource_access_flags(__u, 'c', __e.resource_type,
-                            case when __e.resource_path is null then __e.resource_id end, __t, __e.resource_path) f
-                        where f.__access_flag = 'read');
-
-        if __has is distinct from __e.expected then
-            raise notice 'FAIL: % % % - has_resource_access % (expected %): %',
-                __e.resource_type, __e.resource_id, coalesce(__e.resource_path, ''), __has, __e.expected, __e.why;
-        else
-            raise notice 'PASS: % % % - %', __e.resource_type, __e.resource_id, coalesce(__e.resource_path, ''), __e.why;
-        end if;
-
-        if __flt is distinct from __has or __flg is distinct from __has then
-            raise notice 'FAIL: % % % - bulk functions disagree: has %, filter %, flags %',
-                __e.resource_type, __e.resource_id, coalesce(__e.resource_path, ''), __has, __flt, __flg;
-        else
-            raise notice 'PASS: % % % - filter and flags agree', __e.resource_type, __e.resource_id, coalesce(__e.resource_path, '');
-        end if;
-    end loop;
-end $$;
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":1,"doc":5}', null), false, 'd14_proj.doc {"proj":1,"doc":5} - user deny on the project beats user grant on the doc');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":1,"doc":5}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":2,"doc":7}', null), true, 'd14_proj.doc {"proj":2,"doc":7} - partial key {proj:2} on the doc type covers doc 7');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":2,"doc":7}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":3,"doc":1}', null), false, 'd14_proj.doc {"proj":3,"doc":1} - user deny on the doc beats group grant on the project');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":3,"doc":1}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":3,"doc":9}', null), true, 'd14_proj.doc {"proj":3,"doc":9} - group grant on the project covers another doc');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":3,"doc":9}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":4,"doc":2}', null), false, 'd14_proj.doc {"proj":4,"doc":2} - group deny on the project beats user grant on the doc');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":4,"doc":2}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":5,"doc":3}', null), true, 'd14_proj.doc {"proj":5,"doc":3} - user grant on the project covers its docs');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":5,"doc":3}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj', '{"proj":5}', null), true, 'd14_proj {"proj":5} - user grant on the project itself');
+select pg_temp.d14_agree('d14_proj', '{"proj":5}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":6,"doc":4}', null), false, 'd14_proj.doc {"proj":6,"doc":4} - G1 deny on all docs of the project beats G2 grant on the project');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":6,"doc":4}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj', '{"proj":6}', null), true, 'd14_proj {"proj":6} - the G1 deny is on docs only; the project itself stays readable');
+select pg_temp.d14_agree('d14_proj', '{"proj":6}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":7,"doc":1}', null), false, 'd14_proj.doc {"proj":7,"doc":1} - a write grant gives no read');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":7,"doc":1}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_proj.doc', '{"proj":8,"doc":1}', null), false, 'd14_proj.doc {"proj":8,"doc":1} - no rules at all');
+select pg_temp.d14_agree('d14_proj.doc', '{"proj":8,"doc":1}', null);
+select pg_temp.expect_eq(pg_temp.d14_has('d14_fs', '{}', 'a.b.c'), true, 'd14_fs a.b.c - path grant on a.b covers a.b.c');
+select pg_temp.d14_agree('d14_fs', '{}', 'a.b.c');
+select pg_temp.expect_eq(pg_temp.d14_has('d14_fs', '{}', 'a.c'), false, 'd14_fs a.c - path grant on a.b does not cover a.c');
+select pg_temp.d14_agree('d14_fs', '{}', 'a.c');
+select pg_temp.expect_eq(pg_temp.d14_has('d14_fs', '{}', 'x.y.z'), false, 'd14_fs x.y.z - group deny on path x beats user grant on x.y');
+select pg_temp.d14_agree('d14_fs', '{}', 'x.y.z');
 
 -- ============================================================================
 -- Matrix and the accessible-resources list follow the same rules
 -- ============================================================================
-do $$
-declare
-    __t     int    := pg_temp.d14('t')::int;
-    __u     bigint := pg_temp.d14('u')::bigint;
-    __ids   text;
-begin
-    -- project 5: read on the project and, inherited, on its docs
-    if exists(select from auth.get_resource_access_matrix(__u, 'c', 'd14_proj', '{"proj":5}', __t) m
-              where m.__resource_type = 'd14_proj.doc' and m.__access_flag = 'read') then
-        raise notice 'PASS: matrix: project 5 grants read on its docs';
-    else
-        raise notice 'FAIL: matrix: project 5 does not show read on its docs';
-    end if;
 
-    -- project 4: group deny on the project - nothing readable
-    if exists(select from auth.get_resource_access_matrix(__u, 'c', 'd14_proj', '{"proj":4}', __t) m
-              where m.__access_flag = 'read') then
-        raise notice 'FAIL: matrix: project 4 (group deny) still shows read';
-    else
-        raise notice 'PASS: matrix: project 4 (group deny) shows no read';
-    end if;
+-- project 5: read on the project and, inherited, on its docs
+select pg_temp.expect_true(exists(select from auth.get_resource_access_matrix(pg_temp.ctx_bigint('u'), 'c', 'd14_proj', '{"proj":5}', pg_temp.ctx_int('t')) m
+                                  where m.__resource_type = 'd14_proj.doc' and m.__access_flag = 'read')
+    , 'matrix: project 5 grants read on its docs');
 
-    -- project 6: G1 deny on docs only - project read, docs not
-    if exists(select from auth.get_resource_access_matrix(__u, 'c', 'd14_proj', '{"proj":6}', __t) m
-              where m.__resource_type = 'd14_proj' and m.__access_flag = 'read')
-       and not exists(select from auth.get_resource_access_matrix(__u, 'c', 'd14_proj', '{"proj":6}', __t) m
-              where m.__resource_type = 'd14_proj.doc' and m.__access_flag = 'read') then
-        raise notice 'PASS: matrix: project 6 readable, its docs not';
-    else
-        raise notice 'FAIL: matrix: project 6 wrong (project read, docs denied expected)';
-    end if;
+-- project 4: group deny on the project - nothing readable
+select pg_temp.expect_false(exists(select from auth.get_resource_access_matrix(pg_temp.ctx_bigint('u'), 'c', 'd14_proj', '{"proj":4}', pg_temp.ctx_int('t')) m
+                                   where m.__access_flag = 'read')
+    , 'matrix: project 4 (group deny) shows no read');
 
-    select string_agg(r.__resource_id::text, ' ' order by r.__resource_id::text)
-    from auth.get_user_accessible_resources(__u, 'c', __u, 'd14_proj.doc', 'read', __t) r
-    into __ids;
+-- project 6: G1 deny on docs only - project read, docs not
+with m as (select * from auth.get_resource_access_matrix(pg_temp.ctx_bigint('u'), 'c', 'd14_proj', '{"proj":6}', pg_temp.ctx_int('t')))
+select pg_temp.expect_eq(jsonb_build_object(
+                             'project', exists(select from m where m.__resource_type = 'd14_proj' and m.__access_flag = 'read'),
+                             'docs', exists(select from m where m.__resource_type = 'd14_proj.doc' and m.__access_flag = 'read'))
+    , '{"project": true, "docs": false}'::jsonb, 'matrix: project 6 readable, its docs not');
 
-    if __ids like '%"doc": 5%' or __ids like '%"doc": 2%' then
-        raise notice 'FAIL: accessible list contains a doc denied at the project level: %', __ids;
-    else
-        raise notice 'PASS: accessible list leaves out docs denied at the project level';
-    end if;
+-- U's readable docs, as one string
+create or replace function pg_temp.d14_accessible_docs() returns text
+    language sql
+as
+$$
+select coalesce(string_agg(r.__resource_id::text, ' ' order by r.__resource_id::text), '')
+from auth.get_user_accessible_resources(pg_temp.ctx_bigint('u'), 'c', pg_temp.ctx_bigint('u'), 'd14_proj.doc', 'read', pg_temp.ctx_int('t')) r;
+$$;
 
-    if __ids like '%"proj": 2}%' and __ids like '%"proj": 5}%' then
-        raise notice 'PASS: accessible list contains the partial key and the project grant';
-    else
-        raise notice 'FAIL: accessible list misses the partial key or the project grant: %', __ids;
-    end if;
-end $$;
+select pg_temp.expect_eq(jsonb_build_object('doc 5', __ids like '%"doc": 5%', 'doc 2', __ids like '%"doc": 2%')
+    , '{"doc 5": false, "doc 2": false}'::jsonb, 'accessible list leaves out docs denied at the project level')
+from pg_temp.d14_accessible_docs() __ids;
+
+select pg_temp.expect_eq(jsonb_build_object('proj 2', __ids like '%"proj": 2}%', 'proj 5', __ids like '%"proj": 5}%')
+    , '{"proj 2": true, "proj 5": true}'::jsonb, 'accessible list contains the partial key and the project grant')
+from pg_temp.d14_accessible_docs() __ids;
 
 -- ============================================================================
 -- Groups can be denied through the API
 -- ============================================================================
-do $$
-declare
-    __t     int    := pg_temp.d14('t')::int;
-    __u     bigint := pg_temp.d14('u')::bigint;
-    __g2    int    := pg_temp.d14('g2')::int;
-begin
-    begin
-        perform auth.deny_resource_access('t', 1, 'c', 'd14_proj', '{"proj":5}', null, array['read'], __t, null, __g2);
-    exception when others then
-        raise notice 'FAIL: deny_resource_access for a group raised: %', sqlerrm;
-        return;
-    end;
+select * from auth.deny_resource_access('t', 1, 'c', 'd14_proj', '{"proj":5}', null, array['read'], pg_temp.ctx_int('t'), null, pg_temp.ctx_int('g2'));
 
-    if auth.has_resource_access(__u, 'c', 'd14_proj.doc', '{"proj":5,"doc":3}', 'read', __t, false) then
-        raise notice 'FAIL: group deny on project 5 did not take away the user grant';
-    else
-        raise notice 'PASS: group deny on project 5 beats the user grant';
-    end if;
-end $$;
+select pg_temp.expect_false(pg_temp.d14_has('d14_proj.doc', '{"proj":5,"doc":3}', null), 'group deny on project 5 beats the user grant');

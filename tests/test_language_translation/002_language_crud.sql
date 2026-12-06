@@ -1,147 +1,78 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 5: Create language with permission check
+-- Create language with permission check
 -- ============================================================================
-DO $$
-DECLARE
+do $$
+declare
     __lang record;
-BEGIN
-    RAISE NOTICE 'TEST 5: Create a new language (German)';
-
-    SELECT * INTO __lang
-    FROM public.create_language('test', 1, 'test-corr-1', 'de', 'Deutsch',
+begin
+    select * into __lang
+    from public.create_language('test', 1, 'test-corr-1', 'de', 'Deutsch',
         _is_frontend_language := true, _is_backend_language := true,
         _frontend_logical_order := 2, _backend_logical_order := 2);
 
-    IF __lang.__code = 'de' AND __lang.__value = 'Deutsch' AND __lang.__is_frontend_language = true THEN
-        RAISE NOTICE '  PASS: German language created (code=%, value=%)', __lang.__code, __lang.__value;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Language not created correctly';
-    END IF;
-END $$;
+    perform pg_temp.ctx_set('de_created', jsonb_build_object('code', __lang.__code, 'value', __lang.__value
+        , 'is_frontend', __lang.__is_frontend_language));
+end $$;
+
+select pg_temp.expect_eq(pg_temp.ctx_jsonb('de_created')
+    , '{"code": "de", "value": "Deutsch", "is_frontend": true}'::jsonb, 'German language created');
 
 -- ============================================================================
--- TEST 6: Create language and verify default flag enforcement
+-- Default flag enforcement - new default unsets previous
 -- ============================================================================
-DO $$
-DECLARE
+do $$
+declare
     __lang record;
-    __en_default boolean;
-BEGIN
-    RAISE NOTICE 'TEST 6: Default flag enforcement - new default unsets previous';
-
-    -- Create French as new default frontend
-    SELECT * INTO __lang
-    FROM public.create_language('test', 1, 'test-corr-2', 'fr', 'Français',
+begin
+    -- French as new default frontend
+    select * into __lang
+    from public.create_language('test', 1, 'test-corr-2', 'fr', 'Français',
         _is_frontend_language := true, _is_default_frontend := true,
         _frontend_logical_order := 3);
 
-    -- Check that English is no longer default frontend
-    SELECT is_default_frontend INTO __en_default
-    FROM const.language WHERE code = 'en';
+    perform pg_temp.ctx_set('fr_is_default', __lang.__is_default_frontend);
+end $$;
 
-    IF __lang.__is_default_frontend = true AND __en_default = false THEN
-        RAISE NOTICE '  PASS: French is new default, English unset';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Default enforcement failed (fr=%, en=%)', __lang.__is_default_frontend, __en_default;
-    END IF;
+select pg_temp.expect_eq(
+    jsonb_build_object('fr', pg_temp.ctx_bool('fr_is_default')
+        , 'en', (select is_default_frontend from const.language where code = 'en'))
+    , '{"fr": true, "en": false}'::jsonb, 'French is new default, English unset');
 
-    -- Restore English as default frontend
-    PERFORM public.update_language('test', 1, 'test-corr-2b', 'en', _is_default_frontend := true);
-END $$;
+-- restore English as default frontend
+select public.update_language('test', 1, 'test-corr-2b', 'en', _is_default_frontend := true);
 
 -- ============================================================================
--- TEST 7: Update language
+-- Update language value
 -- ============================================================================
-DO $$
-DECLARE
-    __lang record;
-BEGIN
-    RAISE NOTICE 'TEST 7: Update language value';
+select pg_temp.ctx_set('de_updated_value',
+    (select l.__value from public.update_language('test', 1, 'test-corr-3', 'de', _value := 'German') l));
 
-    SELECT * INTO __lang
-    FROM public.update_language('test', 1, 'test-corr-3', 'de', _value := 'German');
-
-    IF __lang.__value = 'German' THEN
-        RAISE NOTICE '  PASS: Language value updated to "%"', __lang.__value;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected "German", got "%"', __lang.__value;
-    END IF;
-END $$;
+select pg_temp.expect_eq(pg_temp.ctx_get('de_updated_value'), 'German', 'Language value updated to "German"');
 
 -- ============================================================================
--- TEST 8: Get language
+-- Get single language
 -- ============================================================================
-DO $$
-DECLARE
-    __lang record;
-BEGIN
-    RAISE NOTICE 'TEST 8: Get single language';
-
-    SELECT * INTO __lang FROM public.get_language('de');
-
-    IF __lang.__code = 'de' AND __lang.__value = 'German' THEN
-        RAISE NOTICE '  PASS: Got language (code=%, value=%)', __lang.__code, __lang.__value;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Language not found or wrong values';
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('code', l.__code, 'value', l.__value) from public.get_language('de') l)
+    , '{"code": "de", "value": "German"}'::jsonb, 'Got language (code=de, value=German)');
 
 -- ============================================================================
--- TEST 9: Get languages with filter
+-- Get frontend languages
 -- ============================================================================
-DO $$
-DECLARE
-    __count int;
-BEGIN
-    RAISE NOTICE 'TEST 9: Get frontend languages';
-
-    SELECT count(*) INTO __count
-    FROM public.get_languages(_is_frontend := true);
-
-    IF __count >= 2 THEN
-        RAISE NOTICE '  PASS: Found % frontend languages', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected >= 2 frontend languages, found %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true(
+    (select count(*) from public.get_languages(_is_frontend := true)) >= 2
+    , 'Found at least 2 frontend languages');
 
 -- ============================================================================
--- TEST 10: Get frontend languages ordered
+-- Get frontend languages ordered by logical_order
 -- ============================================================================
-DO $$
-DECLARE
-    __first_code text;
-BEGIN
-    RAISE NOTICE 'TEST 10: Get frontend languages ordered by logical_order';
-
-    SELECT __code INTO __first_code
-    FROM public.get_frontend_languages()
-    LIMIT 1;
-
-    IF __first_code IS NOT NULL THEN
-        RAISE NOTICE '  PASS: First frontend language is "%"', __first_code;
-    ELSE
-        RAISE EXCEPTION '  FAIL: No frontend languages found';
-    END IF;
-END $$;
+select pg_temp.expect_true(
+    (select l.__code from public.get_frontend_languages() l limit 1) is not null
+    , 'First frontend language returned');
 
 -- ============================================================================
--- TEST 11: Get default language
+-- Get default frontend language
 -- ============================================================================
-DO $$
-DECLARE
-    __lang_code text;
-BEGIN
-    RAISE NOTICE 'TEST 11: Get default frontend language';
-
-    SELECT __code INTO __lang_code
-    FROM public.get_default_language(_is_frontend := true);
-
-    IF __lang_code = 'en' THEN
-        RAISE NOTICE '  PASS: Default frontend language is "%"', __lang_code;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected "en", got "%"', __lang_code;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select l.__code from public.get_default_language(_is_frontend := true) l)
+    , 'en', 'Default frontend language is "en"');

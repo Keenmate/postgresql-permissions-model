@@ -1,103 +1,56 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- the deletes run in their own statement, the check follows in the next one
 
 -- ============================================================================
--- TEST 16: Delete custom event message
+-- Delete a custom event message
 -- ============================================================================
-DO $$
-DECLARE
-    __event_message_id integer;
-    __count_before int;
-    __count_after int;
-BEGIN
-    RAISE NOTICE 'TEST 16: Delete a custom event message';
+do $$
+begin
+    perform pg_temp.ctx_set('message_count_before'
+        , (select count(*) from const.event_message where event_message_id = pg_temp.ctx_int('event_message_id')));
+    perform public.delete_event_message('test_ecm', 1, 'test-corr', pg_temp.ctx_int('event_message_id'));
+end $$;
 
-    __event_message_id := current_setting('test.event_message_id')::integer;
-
-    SELECT count(*) INTO __count_before
-    FROM const.event_message WHERE event_message_id = __event_message_id;
-
-    PERFORM public.delete_event_message('test_ecm', 1, 'test-corr', __event_message_id);
-
-    SELECT count(*) INTO __count_after
-    FROM const.event_message WHERE event_message_id = __event_message_id;
-
-    IF __count_before = 1 AND __count_after = 0 THEN
-        RAISE NOTICE '  PASS: Deleted event message id=%', __event_message_id;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Message not deleted (before=%, after=%)', __count_before, __count_after;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('before', pg_temp.ctx_int('message_count_before')
+                     , 'after', (select count(*) from const.event_message where event_message_id = pg_temp.ctx_int('event_message_id')))
+    , jsonb_build_object('before', 1, 'after', 0)
+    , 'Deleted event message');
 
 -- ============================================================================
--- TEST 17: Delete custom event code cascades to messages
+-- Delete custom event code cascades to messages
 -- ============================================================================
-DO $$
-DECLARE
-    __msg_count_before int;
-    __code_count_after int;
-    __msg_count_after int;
-BEGIN
-    RAISE NOTICE 'TEST 17: Delete custom event code cascades to messages';
+do $$
+begin
+    -- re-create a message for event 90002 so the cascade has something to delete
+    insert into const.event_message (created_by, updated_by, event_id, language_code, message_template)
+    values ('test_ecm', 'test_ecm', 90002, 'en', 'Order was viewed');
 
-    -- Re-create a message for event 90002 so we can test cascade
-    INSERT INTO const.event_message (created_by, updated_by, event_id, language_code, message_template)
-    VALUES ('test_ecm', 'test_ecm', 90002, 'en', 'Order was viewed');
+    perform pg_temp.ctx_set('msg_count_before', (select count(*) from const.event_message where event_id = 90002));
+    perform public.delete_event_code('test_ecm', 1, 'test-corr', 90002);
+end $$;
 
-    SELECT count(*) INTO __msg_count_before
-    FROM const.event_message WHERE event_id = 90002;
-
-    PERFORM public.delete_event_code('test_ecm', 1, 'test-corr', 90002);
-
-    SELECT count(*) INTO __code_count_after FROM const.event_code WHERE event_id = 90002;
-    SELECT count(*) INTO __msg_count_after FROM const.event_message WHERE event_id = 90002;
-
-    IF __code_count_after = 0 AND __msg_count_after = 0 AND __msg_count_before > 0 THEN
-        RAISE NOTICE '  PASS: Deleted event code 90002 and cascaded % message(s)', __msg_count_before;
-    ELSE
-        RAISE EXCEPTION '  FAIL: code_count=%, msg_before=%, msg_after=%',
-            __code_count_after, __msg_count_before, __msg_count_after;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('msg_before', pg_temp.ctx_int('msg_count_before') > 0
+                     , 'code_after', (select count(*) from const.event_code where event_id = 90002)
+                     , 'msg_after', (select count(*) from const.event_message where event_id = 90002))
+    , jsonb_build_object('msg_before', true, 'code_after', 0, 'msg_after', 0)
+    , 'Deleted event code 90002 and cascaded its message(s)');
 
 -- ============================================================================
--- TEST 18: Delete remaining custom event code
+-- Delete remaining custom event code
 -- ============================================================================
-DO $$
-DECLARE
-    __count_after int;
-BEGIN
-    RAISE NOTICE 'TEST 18: Delete remaining custom event code';
+-- journal entries that reference this event code (created in 003)
+delete from public.journal where event_id = 90001;
 
-    -- Clean up journal entries that reference this event code (created by TEST 8 & 9)
-    DELETE FROM journal WHERE event_id = 90001;
+select public.delete_event_code('test_ecm', 1, 'test-corr', 90001);
 
-    PERFORM public.delete_event_code('test_ecm', 1, 'test-corr', 90001);
-
-    SELECT count(*) INTO __count_after FROM const.event_code WHERE event_id = 90001;
-
-    IF __count_after = 0 THEN
-        RAISE NOTICE '  PASS: Deleted event code 90001';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Event code 90001 still exists';
-    END IF;
-END $$;
+select pg_temp.expect_eq((select count(*) from const.event_code where event_id = 90001), 0::bigint
+    , 'Deleted event code 90001');
 
 -- ============================================================================
--- TEST 19: Delete empty custom category
+-- Delete empty custom category
 -- ============================================================================
-DO $$
-DECLARE
-    __count_after int;
-BEGIN
-    RAISE NOTICE 'TEST 19: Delete empty custom category';
+select public.delete_event_category('test_ecm', 1, 'test-corr', 'test_app_event');
 
-    PERFORM public.delete_event_category('test_ecm', 1, 'test-corr', 'test_app_event');
-
-    SELECT count(*) INTO __count_after FROM const.event_category WHERE category_code = 'test_app_event';
-
-    IF __count_after = 0 THEN
-        RAISE NOTICE '  PASS: Deleted empty category "test_app_event"';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Category "test_app_event" still exists';
-    END IF;
-END $$;
+select pg_temp.expect_eq((select count(*) from const.event_category where category_code = 'test_app_event'), 0::bigint
+    , 'Deleted empty category "test_app_event"');

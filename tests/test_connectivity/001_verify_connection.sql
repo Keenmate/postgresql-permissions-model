@@ -1,17 +1,8 @@
--- Verify: Check database connectivity and temp table operations
+-- ============================================================================
+-- temp table operations, current database and user
+-- ============================================================================
+select pg_temp.expect_count('select from _test_connectivity', 1, 'temporary table created and populated');
 
-SELECT CASE
-    WHEN count(*) > 0 THEN 'PASS: temporary table created and populated'
-    ELSE 'FAIL: temporary table is empty'
-END AS test_temp_table
-FROM _test_connectivity;
+select pg_temp.expect_true(current_database() is not null, 'connected to database ' || current_database());
 
-SELECT CASE
-    WHEN current_database() IS NOT NULL THEN 'PASS: connected to database ' || current_database()
-    ELSE 'FAIL: could not determine current database'
-END AS test_current_db;
-
-SELECT CASE
-    WHEN current_user IS NOT NULL THEN 'PASS: authenticated as ' || current_user
-    ELSE 'FAIL: could not determine current user'
-END AS test_current_user;
+select pg_temp.expect_true(current_user is not null, 'authenticated as ' || current_user);

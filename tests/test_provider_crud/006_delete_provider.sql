@@ -1,69 +1,31 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- delete_provider returns provider_id and journals event 16003
+-- ============================================================================
+
+-- prov_test_ensure has no FK dependencies
+do $$
+begin
+    perform pg_temp.ctx_set('ensure_id', (select p.provider_id from auth.provider p where p.code = 'prov_test_ensure'));
+    perform pg_temp.ctx_set('del_ret', (select p.__provider_id
+                                        from auth.delete_provider('prov_test', 1, 'prov-test-del', 'prov_test_ensure') p));
+end $$;
+
+select pg_temp.expect_eq(
+    jsonb_build_object('returned', pg_temp.ctx_int('del_ret')
+                     , 'exists', exists(select 1 from auth.provider p where p.code = 'prov_test_ensure')
+                     , 'journal', (select (j.keys ->> 'provider')::int
+                                   from public.journal j
+                                   where j.event_id = 16003
+                                     and j.correlation_id = 'prov-test-del'
+                                   order by j.created_at desc
+                                   limit 1))
+    , jsonb_build_object('returned', pg_temp.ctx_int('ensure_id'), 'exists', false, 'journal', pg_temp.ctx_int('ensure_id'))
+    , 'deleted and journaled');
 
 -- ============================================================================
--- TEST 11: delete_provider returns provider_id and journals event 16003
+-- delete_provider for non-existent code returns no rows
 -- ============================================================================
-DO $$
-DECLARE
-    __provider_id int;
-    __returned_id int;
-    __db_exists boolean;
-    __journal_keys jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 11: delete_provider returns provider_id and journals 16003';
-
-    -- Use prov_test_ensure (no FK dependencies)
-    SELECT provider_id INTO __provider_id FROM auth.provider WHERE code = 'prov_test_ensure';
-
-    SELECT p.__provider_id
-    FROM auth.delete_provider('prov_test', 1, 'prov-test-del', 'prov_test_ensure') p
-    INTO __returned_id;
-
-    IF __returned_id IS NULL THEN
-        RAISE EXCEPTION '  FAIL: delete_provider returned NULL provider_id';
-    END IF;
-
-    IF __returned_id != __provider_id THEN
-        RAISE EXCEPTION '  FAIL: delete_provider returned % (expected %)', __returned_id, __provider_id;
-    END IF;
-
-    SELECT exists(SELECT 1 FROM auth.provider WHERE code = 'prov_test_ensure') INTO __db_exists;
-
-    IF __db_exists THEN
-        RAISE EXCEPTION '  FAIL: provider still exists after delete';
-    END IF;
-
-    SELECT j.keys
-    FROM public.journal j
-    WHERE j.event_id = 16003
-      AND j.correlation_id = 'prov-test-del'
-    ORDER BY j.created_at DESC
-    LIMIT 1
-    INTO __journal_keys;
-
-    IF __journal_keys IS NOT NULL AND (__journal_keys->>'provider')::int = __provider_id THEN
-        RAISE NOTICE '  PASS: deleted and journaled (id=%, journal_keys=%)', __returned_id, __journal_keys;
-    ELSE
-        RAISE EXCEPTION '  FAIL: journal entity_id is NULL or missing (keys=%)', __journal_keys;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 12: delete_provider for non-existent code returns no rows
--- ============================================================================
-DO $$
-DECLARE
-    __returned_id int;
-BEGIN
-    RAISE NOTICE 'TEST 12: delete_provider for non-existent code returns no rows';
-
-    SELECT p.__provider_id
-    FROM auth.delete_provider('prov_test', 1, 'prov-test-del2', 'prov_nonexistent_xyz') p
-    INTO __returned_id;
-
-    IF __returned_id IS NULL THEN
-        RAISE NOTICE '  PASS: no rows returned for non-existent provider';
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected NULL, got %', __returned_id;
-    END IF;
-END $$;
+-- note: the function returns one row with a null __provider_id, not zero rows
+select pg_temp.expect_eq(
+    (select p.__provider_id from auth.delete_provider('prov_test', 1, 'prov-test-del2', 'prov_nonexistent_xyz') p)
+    , null::int, 'no rows returned for non-existent provider');

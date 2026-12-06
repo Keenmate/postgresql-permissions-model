@@ -1,7 +1,4 @@
--- Test: Verify database connectivity
--- Expected: Returns "PASS" if connection works
-
-SELECT CASE
-    WHEN 1 = 1 THEN 'PASS: database connection works'
-    ELSE 'FAIL: database connection failed'
-END AS test_connection;
+-- ============================================================================
+-- the database answers a query
+-- ============================================================================
+select pg_temp.expect_eq((select 1), 1, 'database connection works');

@@ -500,18 +500,13 @@ All tests are organized as suite directories with `test.json` manifests:
 
 ### Writing New Tests
 
-**Flat test files** should:
-1. Be named `test_*.sql` in the `tests/` directory
-2. Use `DO $$ ... $$` blocks for each test case
-3. Use `RAISE NOTICE` for pass/fail output (text must contain `PASS:` or `FAIL:`)
-4. Use `RAISE EXCEPTION` for hard failures
-5. Clean up test data at the end
+**Follow `tests/README.md`** - it is the authority for test conventions. In short:
+1. Every test is a suite directory `test_*/` with numbered files (`000_setup.sql`, `001_...sql`) and a `test.json` holding only `name` and `description`; add it to one domain group in `tests/tests.json`
+2. The `tests.json` defaults apply: transaction isolation (rolled back, so no `9xx_cleanup.sql`), `search_path` set, debee's `pg_temp` helpers and `shared/assert.sql` loaded - no `set search_path`, no banners
+3. One case = one `pg_temp.expect_*` call (`expect_eq`, `expect_true`/`false`, `expect_count`, `expect_raises` with the sqlstate, `expect_ok`); pass ids between files with `pg_temp.ctx_set` / `ctx_bigint` and `{key}` placeholders
+4. A step later cases depend on goes in its own statement before its check (a failing check rolls back its block)
 
-**Suite directories** should:
-1. Be named `test_*/` in the `tests/` directory
-2. Use numbered SQL files (`000_setup.sql`, `001_test.sql`, `900_cleanup.sql`)
-3. Optionally include a `test.json` manifest for name, isolation mode, and shared setup
-4. Place cleanup in the 900-999 range so it runs even on failure
+Flat `test_*.sql` files still run, but get neither the shared helpers nor the rollback.
 
 ### Manual Testing
 - Use the topic-grouped scripts under `examples/` (see `examples/README.md`) for interactive, self-contained usage scenarios. They do **not** roll back - the demo rows persist (`examples/cleanup.sql` removes them, or reset with `make setup`)

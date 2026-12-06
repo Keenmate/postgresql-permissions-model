@@ -1,6 +1,4 @@
 {
   "name": "Database Connection",
-  "description": "Verify basic database connectivity",
-  "always_cleanup": true,
-  "isolation": "transaction"
+  "description": "Verify basic database connectivity"
 }

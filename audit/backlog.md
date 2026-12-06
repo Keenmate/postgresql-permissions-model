@@ -4,7 +4,7 @@ Open items not yet scheduled into an update script or a test pass. Each item say
 Close an item by striking it through with the commit or version that fixed it.
 
 Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `5f188e7`, `bd2d5b3`,
-`d121a3f`; `@users`, `@authentication`, `@groups` 2026-12-06). That rework changed style only, so everything below is still as described.
+`d121a3f`; the other groups 2026-12-06). That rework changed style only, so everything below is still as described.
 
 ## Product bugs
 
@@ -28,6 +28,16 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
   call since passes validation. The lookup's user filter is a no-op (`(... = _target_user_id) or true`)
   and the `select into` has no `order by`; the 30003 wrong-user check after the lookup still catches it.
   `test_tokens` "expired" sets the state by hand, so it never sees this.
+- **B-06 `auth.update_outbound_api_key` journals updates that didn't happen.** For a missing or
+  other-tenant id it updates nothing, returns no row and still writes 14002. Its return `select` doesn't
+  filter `key_type = 'outbound'`, so an inbound key id returns that key unchanged
+  (`026_functions_auth_apikey.sql`). Related, to check: `create_outbound_api_key` journals the raw
+  `_service_code` but stores it lowercased; a missing key in `delete_outbound_api_key` /
+  `update_outbound_api_key_secret` raises SQLSTATE 02000 (no_data) rather than a project code.
+- **B-07 `delete_provider` on a non-existent code returns one row with a null id** (`test_provider_crud`
+  006 says "returns no rows"). Pick one and align the function or the test.
+- **B-08 `auth.get_resource_roles(_resource_type)` / `auth.get_resource_role_flags(code)` take no user id**,
+  so they can't check permissions like other `auth.*` functions. Maybe meant as open metadata - decide.
 - **B-05 Duplicate global MFA policy fails on the raw constraint** (23505) instead of a domain error
   (`test_mfa_policy` 009).
 
@@ -71,6 +81,21 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
   `update_tenant_platform_access`, are not tested; the 32001 denials don't check that nothing changed.
 - **G-16 Group sync:** `groups.sync_members` held outside tenant 1 is never tried; "alice claims the user
   the sync created" checks only the outcome, not the user id.
+- **G-17 Resource access:** permission denials for assign/deny/revoke (paths included) are never tried -
+  every grant is made by a `system_admin`; `auth.delete_resource_role` only runs on a role without
+  assignments (the cascade test deletes from `const.resource_role` directly); `test_audit_resource_access`
+  inserts its fixtures into the tables, so only the read side is tested, and its one API deny runs as user 1.
+- **G-18 Invitations:** the inviter holds `system_admin` and `tenant_2` is never used, so permissions and
+  cross-tenant scoping are untested; 005 "add_group_member condition evaluated" is always `skipped`; 003's
+  "added to group" can't fail (the target joined in 001).
+- **G-19 Actions:** the disabled action is never checked on its own.
+- **G-20 Global ops (`test_audit_global_ops`):** tenant-1 successes only check that nothing raised;
+  resource roles and the tenant-B admin on event codes are not tested; `delete_language` targets a
+  language that doesn't exist; description still says translations are validated against `_tenant_id`.
+- **G-21 Event codes:** deleting a code still referenced by journal entries is never tried (the test
+  deletes the journal rows first); "non-existent category" uses an out-of-range id too.
+- **G-22 `test_setup_verification`** checks objects up to about v2.0 only (no rules, actions, templates,
+  `platform.*`).
 - **G-10 `test_audit_global_user_state` 002** only checks that the tenant-1 admin's and self-service
   calls don't raise; apart from the delete, nothing confirms they took effect. The tenant-1 admin never
   calls `verify_user_identity`, `update_user_preferences` or `disable_mfa`.
@@ -98,6 +123,12 @@ only; switch the callers to a dedicated user with an explicit perm set and add a
 | `test_auth_group_member_tenant` | every call, incl. `can_manage_user_group` ("tenant owner" case only shows user 1) |
 | `test_mfa` | every call (enroll, confirm, status, challenge, attempt, disable) |
 | `test_mfa_policy` | every call (create/delete/get policies, reset_mfa, is_mfa_required) |
+| `test_search_functions` | every search call (api keys, outbound keys, users, groups, permissions, perm sets, tenants, journal, events) |
+| `test_correlation_id` | `search_journal`, `search_user_events` |
+| `test_event_code_management` | every call (event category/code/message create and delete, journal) |
+| `test_language_translation` | every call (languages, translations, copy, search, delete) |
+| `test_provider_crud` | every call (create/update/disable/enable/ensure/delete provider, get_provider_users, mapping) |
+| `test_outbound_api_keys` | every call (permission and `search` vs `search_all` paths never run) |
 | `test_tenant_soft_delete` | every call (delete/restore/purge only tested for state; denial is covered for a tenant-B admin in `test_audit_tenancy`) |
 
 ## Weak or misleading tests
@@ -155,6 +186,29 @@ only; switch the callers to a dedicated user with an explicit perm set and add a
   (raw `update`); the journal case takes the newest 13001 row, not the group it created.
 - `test_audit_authentication`: test.json says "never user 1" but `update_sys_param` and MFA enrollment run
   as user 1; case 6 "persisted" checks only the unknown-email event.
+- `test_search_functions`: four "executes" cases were `count >= 0` (now `expect_ok`); filters check
+  `>= 1` without checking the row; pagination never checks `__total_items` or a second page.
+- `test_correlation_id`: the search_journal filter case never asserts that the null-correlation entry is
+  excluded (`total >= 1`).
+- `test_outbound_api_keys`: totals `>= 4` / `>= 1` where the data gives exact numbers; get-by-id cases
+  check only that an id came back.
+- `test_api_keys`: perm set assignment checks `> 0` rows; "11 / 12 columns" cases check two columns;
+  "returns created keys" accepts any total >= 3 in tenant 1; journal cases don't match the api_key_id.
+- `test_resource_access`: 009 case 1 checks `>= 2` (exactly 3; the comment about the invoices deny is
+  outdated) and duplicates 011 case 10; "grant counts per tenant" checks only `> 0`; "cache hit" never
+  compares the group ids; the revoke count is never asserted.
+- `test_resource_access_path`: `revoke_all` checks `>= 2` (exactly 2); tenant isolation calls
+  `has_resource_access` in a tenant the user has nothing to do with, so `false` may not come from path
+  scoping.
+- `test_resource_roles` / `test_audit_resource_access`: flag checks use `@>` or `like` on text (extra
+  flags pass, `"doc": 2` matches 20-29); `__source` never checked; idempotent create never checks the
+  existing role kept its flags.
+- `test_invitation`: `get_invitations` checks are lower bounds over all of tenant 1; "phase_code and
+  condition_code" reads `limit 1` without `order by`.
+- `test_audit_actions`: "the failure is journaled" takes the newest 24004 row, not the step's.
+- `test_language_translation`: lower bounds everywhere; "ordered by logical_order" checks only that the
+  first code isn't null; the FK and error-function checks only look at the catalog.
+- `test_provider_crud`: update/ensure never check that the stored name changed or stayed.
 - `test_cross_tenant_access`: get_perm_sets setup links an arbitrary permission (`limit 1`).
 
 ## Test infrastructure

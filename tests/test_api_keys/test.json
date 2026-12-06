@@ -1,6 +1,4 @@
 {
   "name": "API Keys",
-  "description": "API key management: create, update, delete, validate, search, assign/unassign permissions",
-  "always_cleanup": true,
-  "isolation": "transaction"
+  "description": "API key management: create, update, delete, validate, search, assign/unassign permissions"
 }

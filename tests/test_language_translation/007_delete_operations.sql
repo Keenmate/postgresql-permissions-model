@@ -1,54 +1,21 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- Delete translation
+-- ============================================================================
+select pg_temp.ctx_set('ui_labels_before', (select count(*) from public.translation where data_group = 'ui_labels'));
+
+select public.delete_translation('test', 1, 'test-corr-12',
+    (select translation_id from public.translation
+     where language_code = 'en' and data_group = 'ui_labels' and data_object_code = 'farewell'));
+
+select pg_temp.expect_eq(
+    (select count(*) from public.translation where data_group = 'ui_labels')
+    , pg_temp.ctx_bigint('ui_labels_before') - 1, 'Translation deleted');
 
 -- ============================================================================
--- TEST 24: Delete translation
+-- Delete language cascades to translations
 -- ============================================================================
-DO $$
-DECLARE
-    __trans_id int;
-    __count_before int;
-    __count_after int;
-BEGIN
-    RAISE NOTICE 'TEST 24: Delete translation';
+select public.delete_language('test', 1, 'test-corr-13', 'fr');
 
-    SELECT translation_id INTO __trans_id
-    FROM public.translation
-    WHERE language_code = 'en' AND data_group = 'ui_labels' AND data_object_code = 'farewell';
-
-    SELECT count(*) INTO __count_before FROM public.translation WHERE data_group = 'ui_labels';
-
-    PERFORM public.delete_translation('test', 1, 'test-corr-12', __trans_id);
-
-    SELECT count(*) INTO __count_after FROM public.translation WHERE data_group = 'ui_labels';
-
-    IF __count_after = __count_before - 1 THEN
-        RAISE NOTICE '  PASS: Translation deleted (% -> %)', __count_before, __count_after;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected % -> %, got %', __count_before, __count_before - 1, __count_after;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 25: Delete language cascades to translations
--- ============================================================================
-DO $$
-DECLARE
-    __fr_trans_count int;
-    __after_count int;
-BEGIN
-    RAISE NOTICE 'TEST 25: Delete language cascades to translations';
-
-    SELECT count(*) INTO __fr_trans_count
-    FROM public.translation WHERE language_code = 'fr';
-
-    PERFORM public.delete_language('test', 1, 'test-corr-13', 'fr');
-
-    SELECT count(*) INTO __after_count
-    FROM public.translation WHERE language_code = 'fr';
-
-    IF __after_count = 0 THEN
-        RAISE NOTICE '  PASS: French language deleted, % translations cascaded', __fr_trans_count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected 0 French translations after delete, found %', __after_count;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select count(*) from public.translation where language_code = 'fr')
+    , 0::bigint, 'French language deleted, translations cascaded');

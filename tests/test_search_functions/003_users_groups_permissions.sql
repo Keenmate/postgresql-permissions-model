@@ -1,109 +1,36 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- auth.search_users executes without error
+-- ============================================================================
+select pg_temp.expect_true((select count(*) from auth.search_users(1)) >= 1
+    , 'search_users returns at least 1 user');
 
 -- ============================================================================
--- TEST 6: auth.search_users executes without error
+-- auth.search_users filters by search text
 -- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 6: auth.search_users executes without error';
-
-    SELECT count(*) INTO __count FROM auth.search_users(1);
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: search_users returned % results', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected at least 1 user, got %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true(
+    (select count(*) from auth.search_users(1, _search_criteria := '{"search_text": "search test user"}'::jsonb)) >= 1
+    , 'found user(s) matching "search test user"');
 
 -- ============================================================================
--- TEST 7: auth.search_users filters by search text
+-- auth.search_user_groups executes without error
 -- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 7: auth.search_users filters by search text';
-
-    SELECT count(*) INTO __count FROM auth.search_users(1, _search_criteria := '{"search_text": "search test user"}'::jsonb);
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: found % user(s) matching "search test user"', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected at least 1 result, got %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true((select count(*) from auth.search_user_groups(1)) >= 1
+    , 'search_user_groups returns at least 1 group');
 
 -- ============================================================================
--- TEST 8: auth.search_user_groups executes without error
+-- auth.search_permissions executes without error
 -- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 8: auth.search_user_groups executes without error';
-
-    SELECT count(*) INTO __count FROM auth.search_user_groups(1);
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: search_user_groups returned % results', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected at least 1 group, got %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true((select count(*) from auth.search_permissions(1)) >= 1
+    , 'search_permissions returns at least 1 permission');
 
 -- ============================================================================
--- TEST 9: auth.search_permissions executes without error
+-- auth.search_perm_sets executes without error
 -- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 9: auth.search_permissions executes without error';
-
-    SELECT count(*) INTO __count FROM auth.search_permissions(1);
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: search_permissions returned % results', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected at least 1 permission, got %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true((select count(*) from auth.search_perm_sets(1)) >= 1
+    , 'search_perm_sets returns at least 1 perm set');
 
 -- ============================================================================
--- TEST 10: auth.search_perm_sets executes without error
+-- auth.search_tenants executes without error
 -- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 10: auth.search_perm_sets executes without error';
-
-    SELECT count(*) INTO __count FROM auth.search_perm_sets(1);
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: search_perm_sets returned % results', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected at least 1 perm set, got %', __count;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 11: auth.search_tenants executes without error
--- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 11: auth.search_tenants executes without error';
-
-    SELECT count(*) INTO __count FROM auth.search_tenants(1);
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: search_tenants returned % results', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: expected at least 1 tenant, got %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true((select count(*) from auth.search_tenants(1)) >= 1
+    , 'search_tenants returns at least 1 tenant');

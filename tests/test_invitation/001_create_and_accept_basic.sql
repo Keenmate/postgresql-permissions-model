@@ -1,105 +1,51 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- TEST 1: Create invitation with inline actions and accept — database actions execute
+-- Create invitation with inline actions and accept — database actions execute
 -- ============================================================================
-DO $$
-DECLARE
-    __inviter_id bigint;
-    __target_id bigint;
-    __group_id integer;
-    __inv_id bigint;
-    __inv_uuid uuid;
-    __on_create jsonb;
-    __count integer;
-BEGIN
-    RAISE NOTICE 'TEST 1: Create invitation with database actions, accept, verify execution';
-
-    SELECT val FROM _inv_test_data WHERE key = 'inviter_id' INTO __inviter_id;
-    SELECT val FROM _inv_test_data WHERE key = 'target_id' INTO __target_id;
-    SELECT val FROM _inv_test_data WHERE key = 'group_id' INTO __group_id;
-
-    -- Create invitation with on_accept actions: add to tenant + add to group
-    SELECT __invitation_id, __uuid, __on_create_actions
-    FROM auth.create_invitation(
-        'test_inv', __inviter_id, 'inv-corr-1', 1,
-        'inv_target@test.com',
-        _actions := ('[
+do $$
+declare
+    __r record;
+begin
+    select ci.__invitation_id, ci.__uuid, ci.__on_create_actions
+    from auth.create_invitation('test_inv', pg_temp.ctx_bigint('inviter'), 'inv-corr-1', 1, 'inv_target@test.com'
+        , _actions := format('[
             {"action_type_code": "add_tenant_user",  "phase_code": "on_accept", "sequence": 0, "condition_code": "user_not_in_tenant"},
-            {"action_type_code": "add_group_member",  "phase_code": "on_accept", "sequence": 1, "payload": {"user_group_id": ' || __group_id || '}}
-        ]')::jsonb,
-        _message := 'Welcome aboard!'
-    ) INTO __inv_id, __inv_uuid, __on_create;
+            {"action_type_code": "add_group_member", "phase_code": "on_accept", "sequence": 1, "payload": {"user_group_id": %s}}
+        ]', pg_temp.ctx_int('group'))::jsonb
+        , _message := 'Welcome aboard!') ci
+    into __r;
 
-    IF __inv_id IS NOT NULL AND __inv_uuid IS NOT NULL THEN
-        RAISE NOTICE '  PASS: Invitation created (id=%, uuid=%)', __inv_id, __inv_uuid;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Invitation creation returned nulls';
-    END IF;
+    perform pg_temp.ctx_set('inv_1', __r.__invitation_id);
+    perform pg_temp.ctx_set('inv_1_uuid', __r.__uuid);
+    perform pg_temp.ctx_set('inv_1_on_create', __r.__on_create_actions);
+end $$;
 
-    -- No on_create actions => should be empty array
-    IF __on_create = '[]'::jsonb THEN
-        RAISE NOTICE '  PASS: No on_create actions returned (as expected)';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected empty on_create actions, got %', __on_create;
-    END IF;
+select pg_temp.expect_true(pg_temp.ctx_get('inv_1') <> '' and pg_temp.ctx_get('inv_1_uuid') <> '', 'Invitation created');
 
-    -- Verify invitation is pending
-    SELECT count(*) FROM auth.invitation WHERE invitation_id = __inv_id AND status_code = 'pending' INTO __count;
-    IF __count = 1 THEN
-        RAISE NOTICE '  PASS: Invitation status is pending';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected pending invitation, count=%', __count;
-    END IF;
+select pg_temp.expect_eq(pg_temp.ctx_jsonb('inv_1_on_create'), '[]'::jsonb, 'No on_create actions returned (as expected)');
 
-    -- Verify 2 actions created, both pending
-    SELECT count(*) FROM auth.invitation_action WHERE invitation_id = __inv_id AND status_code = 'pending' INTO __count;
-    IF __count = 2 THEN
-        RAISE NOTICE '  PASS: 2 pending actions created';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected 2 pending actions, got %', __count;
-    END IF;
+select pg_temp.expect_eq((select status_code from auth.invitation where invitation_id = pg_temp.ctx_bigint('inv_1'))
+    , 'pending', 'Invitation status is pending');
 
-    -- Accept the invitation
-    PERFORM auth.accept_invitation('test_inv', __inviter_id, 'inv-corr-2', (select uuid from auth.invitation where invitation_id = __inv_id), __target_id);
+select pg_temp.expect_count('select 1 from auth.invitation_action where invitation_id = {inv_1} and status_code = ''pending'''
+    , 2, '2 pending actions created');
 
-    -- Verify target user was added to tenant 1
-    SELECT count(*) FROM auth.user_group_member ugm
-    INNER JOIN auth.user_group ug ON ug.user_group_id = ugm.user_group_id
-    WHERE ug.tenant_id = 1 AND ug.code = 'tenant_members' AND ugm.user_id = __target_id INTO __count;
-    IF __count = 1 THEN
-        RAISE NOTICE '  PASS: Target user added to tenant';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected target in tenant, count=%', __count;
-    END IF;
+-- accept
+do $$
+begin
+    perform auth.accept_invitation('test_inv', pg_temp.ctx_bigint('inviter'), 'inv-corr-2'
+        , (select uuid from auth.invitation where invitation_id = pg_temp.ctx_bigint('inv_1')), pg_temp.ctx_bigint('target'));
+end $$;
 
-    -- Verify target user was added to group
-    SELECT count(*) FROM auth.user_group_member WHERE user_group_id = __group_id AND user_id = __target_id INTO __count;
-    IF __count = 1 THEN
-        RAISE NOTICE '  PASS: Target user added to group';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected target in group, count=%', __count;
-    END IF;
+select pg_temp.expect_count('select 1 from auth.user_group_member ugm
+        inner join auth.user_group ug on ug.user_group_id = ugm.user_group_id
+    where ug.tenant_id = 1 and ug.code = ''tenant_members'' and ugm.user_id = {target}'
+    , 1, 'Target user added to tenant');
 
-    -- Verify all actions completed
-    SELECT count(*) FROM auth.invitation_action WHERE invitation_id = __inv_id AND status_code = 'completed' INTO __count;
-    IF __count = 2 THEN
-        RAISE NOTICE '  PASS: All 2 actions completed';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected 2 completed actions, got %', __count;
-    END IF;
+select pg_temp.expect_count('select 1 from auth.user_group_member where user_group_id = {group} and user_id = {target}'
+    , 1, 'Target user added to group');
 
-    -- Verify invitation is completed
-    SELECT count(*) FROM auth.invitation WHERE invitation_id = __inv_id AND status_code = 'completed' INTO __count;
-    IF __count = 1 THEN
-        RAISE NOTICE '  PASS: Invitation status is completed';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected completed invitation, count=%', __count;
-    END IF;
+select pg_temp.expect_count('select 1 from auth.invitation_action where invitation_id = {inv_1} and status_code = ''completed'''
+    , 2, 'All 2 actions completed');
 
-    -- Store invitation id for later tests
-    INSERT INTO _inv_test_data VALUES ('inv_id_1', __inv_id) ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val;
-
-    RAISE NOTICE 'TEST 1: Done';
-    RAISE NOTICE '';
-END $$;
+select pg_temp.expect_eq((select status_code from auth.invitation where invitation_id = pg_temp.ctx_bigint('inv_1'))
+    , 'completed', 'Invitation status is completed');

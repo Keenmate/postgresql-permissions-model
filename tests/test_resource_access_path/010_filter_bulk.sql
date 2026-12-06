@@ -1,48 +1,13 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- 010: Bulk filter_accessible_resources with paths
 -- ============================================================================
-DO $$
-DECLARE
-    __user_1 bigint;
-    __user_2 bigint;
-    __accessible_count integer;
-BEGIN
-    SELECT val FROM _rap_test_data WHERE key = 'user_id_1' INTO __user_1;
-    SELECT val FROM _rap_test_data WHERE key = 'user_id_2' INTO __user_2;
+select from auth.assign_resource_access(_created_by := 'test', _user_id := pg_temp.ctx_bigint('actor'), _correlation_id := null
+    , _resource_type := 'fsitem', _target_user_id := pg_temp.ctx_bigint('user2'), _access_flags := array ['read']
+    , _resource_path := 'bulk_test.allowed');
 
-    RAISE NOTICE '--- Test 010: filter_accessible_resources with paths ---';
-
-    -- Grant on a subtree
-    PERFORM auth.assign_resource_access(
-        _created_by     := 'test',
-        _user_id        := __user_1,
-        _correlation_id := null,
-        _resource_type  := 'fsitem',
-        _target_user_id := __user_2,
-        _access_flags   := ARRAY['read'],
-        _resource_path  := 'bulk_test.allowed'
-    );
-
-    -- Filter a list of candidate paths
-    SELECT COUNT(*) INTO __accessible_count
-    FROM auth.filter_accessible_resources(
-        _user_id        := __user_2,
-        _correlation_id := null,
-        _resource_type  := 'fsitem',
-        _required_flag  := 'read',
-        _resource_paths := ARRAY[
-            'bulk_test.allowed.a',
-            'bulk_test.allowed.b.c',
-            'bulk_test.forbidden.x',
-            'bulk_test.forbidden.y'
-        ]
-    );
-
-    IF __accessible_count = 2 THEN
-        RAISE NOTICE 'PASS: filter_accessible_resources returns only covered paths (2)';
-    ELSE
-        RAISE EXCEPTION 'FAIL: Expected 2 accessible paths, got %', __accessible_count;
-    END IF;
-END $$;
+-- filter a list of candidate paths
+select pg_temp.expect_eq(
+    (select count(*) from auth.filter_accessible_resources(_user_id := pg_temp.ctx_bigint('user2'), _correlation_id := null
+        , _resource_type := 'fsitem', _required_flag := 'read'
+        , _resource_paths := array ['bulk_test.allowed.a', 'bulk_test.allowed.b.c', 'bulk_test.forbidden.x', 'bulk_test.forbidden.y']))
+    , 2::bigint, 'filter_accessible_resources returns only covered paths (2)');

@@ -1,41 +1,14 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
--- Verify all required schemas and extensions exist after setup
+-- required schemas and extensions exist (got = the missing ones)
 -- ============================================================================
-DO $$
-DECLARE
-    __missing text;
-BEGIN
-    RAISE NOTICE '==========================================';
-    RAISE NOTICE 'Test: Setup Verification';
-    RAISE NOTICE '==========================================';
-    RAISE NOTICE '';
-    RAISE NOTICE '-- Schemas & Extensions --';
+select pg_temp.expect_eq(
+    (select string_agg(s, ', ')
+     from unnest(array ['public', 'auth', 'const', 'ext', 'helpers', 'internal', 'unsecure', 'error', 'stage', 'triggers']) as s
+     where not exists(select from information_schema.schemata sch where sch.schema_name = s))
+    , null::text, 'All required schemas exist');
 
-    -- Check required schemas
-    SELECT string_agg(s, ', ')
-    FROM unnest(ARRAY['public', 'auth', 'const', 'ext', 'helpers', 'internal', 'unsecure', 'error', 'stage', 'triggers']) AS s
-    WHERE NOT EXISTS (
-        SELECT 1 FROM information_schema.schemata sch WHERE sch.schema_name = s
-    )
-    INTO __missing;
-
-    IF __missing IS NOT NULL THEN
-        RAISE EXCEPTION 'FAIL: Missing schemas: %', __missing;
-    END IF;
-    RAISE NOTICE 'PASS: All required schemas exist';
-
-    -- Check required extensions
-    SELECT string_agg(e, ', ')
-    FROM unnest(ARRAY['uuid-ossp', 'ltree', 'unaccent', 'pgcrypto', 'pg_trgm']) AS e
-    WHERE NOT EXISTS (
-        SELECT 1 FROM pg_extension WHERE extname = e
-    )
-    INTO __missing;
-
-    IF __missing IS NOT NULL THEN
-        RAISE EXCEPTION 'FAIL: Missing extensions: %', __missing;
-    END IF;
-    RAISE NOTICE 'PASS: All required extensions exist';
-END $$;
+select pg_temp.expect_eq(
+    (select string_agg(e, ', ')
+     from unnest(array ['uuid-ossp', 'ltree', 'unaccent', 'pgcrypto', 'pg_trgm']) as e
+     where not exists(select from pg_extension where extname = e))
+    , null::text, 'All required extensions exist');

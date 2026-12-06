@@ -1,8 +1,9 @@
--- Setup: Create temporary table for connectivity tests
-CREATE TEMPORARY TABLE IF NOT EXISTS _test_connectivity (
-    id serial PRIMARY KEY,
-    value text NOT NULL,
-    created_at timestamp DEFAULT now()
+-- temporary table for the connectivity tests (dropped by the rollback)
+create temporary table if not exists _test_connectivity
+(
+    id         serial primary key,
+    value      text not null,
+    created_at timestamp default now()
 );
 
-INSERT INTO _test_connectivity (value) VALUES ('test_value');
+insert into _test_connectivity (value) values ('test_value');

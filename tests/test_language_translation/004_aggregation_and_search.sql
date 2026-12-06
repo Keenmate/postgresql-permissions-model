@@ -1,63 +1,25 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- get_group_translations returns jsonb aggregation
+-- ============================================================================
+-- another translation in the same group
+select public.create_translation('test', 1, 'test-corr-7', 'en', 'ui_labels', 'Goodbye',
+    _data_object_code := 'farewell');
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object('greeting', r ? 'greeting', 'farewell', r ? 'farewell')
+     from public.get_group_translations('en', 'ui_labels') r)
+    , '{"greeting": true, "farewell": true}'::jsonb, 'jsonb contains both keys greeting and farewell');
 
 -- ============================================================================
--- TEST 15: get_group_translations returns jsonb
+-- Search translations with text filter
 -- ============================================================================
-DO $$
-DECLARE
-    __result jsonb;
-BEGIN
-    RAISE NOTICE 'TEST 15: get_group_translations returns jsonb aggregation';
-
-    -- Add another translation in same group
-    PERFORM public.create_translation('test', 1, 'test-corr-7', 'en', 'ui_labels', 'Goodbye',
-        _data_object_code := 'farewell');
-
-    SELECT public.get_group_translations('en', 'ui_labels') INTO __result;
-
-    IF __result ? 'greeting' AND __result ? 'farewell' THEN
-        RAISE NOTICE '  PASS: jsonb contains both keys: %', __result;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected keys greeting and farewell, got %', __result;
-    END IF;
-END $$;
+select pg_temp.expect_true(
+    (select s.__total_items from public.search_translations(1, 'test-corr-8', 'en', 'hello') s limit 1) >= 1
+    , 'Found at least 1 result for "hello"');
 
 -- ============================================================================
--- TEST 16: search_translations with text filter
+-- Search translations with group filter
 -- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 16: Search translations with text filter';
-
-    SELECT __total_items INTO __count
-    FROM public.search_translations(1, 'test-corr-8', 'en', 'hello')
-    LIMIT 1;
-
-    IF __count >= 1 THEN
-        RAISE NOTICE '  PASS: Found % results for "hello"', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected >= 1 result for "hello", got %', __count;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 17: search_translations with group filter
--- ============================================================================
-DO $$
-DECLARE
-    __count bigint;
-BEGIN
-    RAISE NOTICE 'TEST 17: Search translations with group filter';
-
-    SELECT __total_items INTO __count
-    FROM public.search_translations(1, 'test-corr-9', _data_group := 'ui_labels')
-    LIMIT 1;
-
-    IF __count >= 2 THEN
-        RAISE NOTICE '  PASS: Found % results in ui_labels group', __count;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected >= 2 results, got %', __count;
-    END IF;
-END $$;
+select pg_temp.expect_true(
+    (select s.__total_items from public.search_translations(1, 'test-corr-9', _data_group := 'ui_labels') s limit 1) >= 2
+    , 'Found at least 2 results in ui_labels group');
