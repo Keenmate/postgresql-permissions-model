@@ -18,7 +18,7 @@ begin
     perform pg_temp.ctx_int('tmpl');   -- the template from 006 must exist
 
     select ci.__invitation_id, ci.__uuid, ci.__on_create_actions
-    from auth.create_invitation_from_template('svc_app', pg_temp.ctx_bigint('inviter'), 'inv-corr-e2e-1', 1
+    from auth.create_invitation_from_template('svc_app', pg_temp.ctx_bigint('inviter'), 'inv-corr-e2e-1', pg_temp.ctx_int('a')
         , 'sms_group_invite', '+420111999888'
         , _payload_overrides := jsonb_build_object('user_group_id', pg_temp.ctx_int('group'))) ci
     into __r;
@@ -28,7 +28,10 @@ begin
     perform pg_temp.ctx_set('e2e_on_create', __r.__on_create_actions);
 end $$;
 
-select pg_temp.expect_true(pg_temp.ctx_get('e2e_inv') <> '', 'Invitation created');
+select pg_temp.expect_eq(
+    (select tenant_id || ':' || template_code || ':' || status_code || ':' || uuid::text from auth.invitation
+     where invitation_id = pg_temp.ctx_bigint('e2e_inv'))
+    , pg_temp.ctx_get('a') || ':sms_group_invite:pending:' || pg_temp.ctx_get('e2e_inv_uuid'), 'Invitation created in tenant A from the template');
 
 -- step 2: backend receives the SMS action
 select pg_temp.expect_eq(jsonb_array_length(pg_temp.ctx_jsonb('e2e_on_create')), 1, 'SMS action returned');
@@ -57,20 +60,21 @@ begin
     perform pg_temp.ctx_set('new_user', __new_user_id);
 end $$;
 
-select pg_temp.expect_true(pg_temp.ctx_get('new_user') <> '', 'New user created');
+select pg_temp.expect_eq((select username from auth.user_info where user_id = pg_temp.ctx_bigint('new_user'))
+    , '+420111999888', 'New user created');
 
 -- step 5: backend accepts the invitation with the new user id
 do $$
 begin
     perform auth.accept_invitation('svc_app', pg_temp.ctx_bigint('inviter'), 'inv-corr-e2e-3'
-        , (select uuid from auth.invitation where invitation_id = pg_temp.ctx_bigint('e2e_inv')), pg_temp.ctx_bigint('new_user'));
+        , pg_temp.ctx_get('e2e_inv_uuid')::uuid, pg_temp.ctx_bigint('new_user'), _tenant_id := pg_temp.ctx_int('a'));
 end $$;
 
 -- step 6: database actions executed
 select pg_temp.expect_count('select 1 from auth.user_group_member ugm
         inner join auth.user_group ug on ug.user_group_id = ugm.user_group_id
-    where ug.tenant_id = 1 and ug.code = ''tenant_members'' and ugm.user_id = {new_user}'
-    , 1, 'User added to tenant 1');
+    where ug.tenant_id = {a} and ug.code = ''tenant_members'' and ugm.user_id = {new_user}'
+    , 1, 'User added to tenant A''s Tenant Members');
 
 select pg_temp.expect_count('select 1 from auth.user_group_member where user_group_id = {group} and user_id = {new_user}'
     , 1, 'User added to group');

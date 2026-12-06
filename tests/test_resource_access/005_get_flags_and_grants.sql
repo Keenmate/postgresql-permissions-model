@@ -45,7 +45,7 @@ select pg_temp.expect_eq(
         'direct', (select count(*) from auth.get_resource_access_flags(pg_temp.ctx_bigint('user_2'), 'test-corr-flags-3c', 'document', '{"id": 2003}'::jsonb)
                    where __source = 'direct'),
         'group', (select count(*) from auth.get_resource_access_flags(pg_temp.ctx_bigint('user_2'), 'test-corr-flags-3d', 'document', '{"id": 2003}'::jsonb)
-                  where __source = 'RA Test Group Editors'))
+                  where __source = 'fx_group_1'))
     , '{"direct": 1, "group": 1}'::jsonb, 'Source attribution correct');
 
 -- ============================================================================

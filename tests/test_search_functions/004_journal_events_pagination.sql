@@ -15,13 +15,17 @@ select pg_temp.expect_eq(
     , 'tenant-b reader sees only b''s entry');
 
 -- backlog B-18: the tenant-1 denial calls internal.throw_no_permission(_user_id, '<code>') with two
--- arguments, which is ambiguous between its (bigint, text) and (bigint, text, integer default 1)
--- overloads; it should raise 32001 (and journal it), it raises 42725
+-- arguments, ambiguous between its (bigint, text) and (bigint, text, integer default 1) overloads,
+-- so it raises 42725 instead of 32001
+select pg_temp.known_issue('B-18', $q$
 select pg_temp.expect_raises('select * from public.search_journal({nobody})'
-    , '42725', 'a user without permissions cannot read the global journal (42725, should be 32001)');
+    , '32001', 'a user without permissions cannot read the global journal')
+$q$, 'a user without permissions cannot read the global journal');
 
+select pg_temp.known_issue('B-18', $q$
 select pg_temp.expect_raises('select * from public.search_journal({b_reader})'
-    , '42725', 'read_journal in tenant b does not open the global journal (42725, should be 32001)');
+    , '32001', 'read_journal in tenant b does not open the global journal')
+$q$, 'read_journal in tenant b does not open the global journal');
 
 select pg_temp.expect_raises('select * from public.search_journal({b_reader}, _tenant_id := {a})'
     , '32001', 'tenant-b reader cannot read tenant a''s journal');
@@ -36,15 +40,17 @@ select pg_temp.expect_eq(
     , 'user_logged_in:' || pg_temp.ctx_get('srch_ua') || ':1'
     , 'tenant-1 reader finds the event of a''s user');
 
--- backlog B-11: auth.user_event has no tenant, the computed
--- effective tenant is never applied; a tenant-b reader should not see the event of a tenant-a user
+-- backlog B-11: auth.user_event has no tenant, the computed effective tenant is never applied,
+-- so a tenant-b reader sees the event of a tenant-a user (Q-02)
+select pg_temp.known_issue('B-11', $q$
 select pg_temp.expect_eq(
     (select count(*)
      from auth.search_user_events(pg_temp.ctx_bigint('b_reader')
          , _search_criteria := jsonb_build_object('correlation_id', pg_temp.ctx_get('ue_corr'))
          , _tenant_id := pg_temp.ctx_int('b')) s)
-    , 1::bigint
-    , 'tenant-b reader currently sees the event of a tenant-a user (Q-02, should be 0)');
+    , 0::bigint
+    , 'tenant-b reader does not see the event of a tenant-a user')
+$q$, 'tenant-b reader does not see the event of a tenant-a user');
 
 select pg_temp.expect_raises('select * from auth.search_user_events({nobody})'
     , '32001', 'a user without permissions cannot search user events');

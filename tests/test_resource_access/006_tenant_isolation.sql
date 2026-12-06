@@ -24,13 +24,8 @@ begin
     perform auth.assign_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-corr-iso-2a', 'document', '{"id": 3010}'::jsonb
         , _target_user_id := pg_temp.ctx_bigint('user_2'), _access_flags := array ['read'], _tenant_id := 1);
 
-    -- system_admin perm set in tenant 2 (only exists in tenant 1 by default), given to user_1 there
-    perform unsecure.create_perm_set_as_system('System admin', true, _is_assignable := true
-        , _permissions := array ['resources'], _tenant_id := pg_temp.ctx_int('tenant_2'));
-    perform unsecure.assign_permission_as_system(null::integer, pg_temp.ctx_bigint('user_1'), 'system_admin'
-        , _tenant_id := pg_temp.ctx_int('tenant_2'));
-
-    perform auth.assign_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-corr-iso-2b', 'document', '{"id": 3011}'::jsonb
+    -- tenant 2's grant is made by tenant 2's admin
+    perform auth.assign_resource_access('test', pg_temp.ctx_bigint('admin_b'), 'test-corr-iso-2b', 'document', '{"id": 3011}'::jsonb
         , _target_user_id := pg_temp.ctx_bigint('user_2'), _access_flags := array ['read'], _tenant_id := pg_temp.ctx_int('tenant_2'));
 end $$;
 

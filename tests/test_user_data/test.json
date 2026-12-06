@@ -1,4 +1,4 @@
 {
   "name": "User Data Test Suite",
-  "description": "Tests for auth.user_data: CRUD, jsonb partial merge (settings/preferences/custom_data), key removal, self-update, permission checks"
+  "description": "auth.user_data: auto-create, jsonb partial merge (settings/preferences/custom_data), key removal, journal; self-service free, other users need users.update_user_data / users.get_data in tenant 1 (D-04, D-20)"
 }

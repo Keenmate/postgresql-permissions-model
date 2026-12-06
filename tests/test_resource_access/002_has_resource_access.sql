@@ -43,8 +43,7 @@ select pg_temp.expect_true(
 -- ============================================================================
 -- Tenant owner bypasses all checks (no grants on document 888)
 -- ============================================================================
-insert into auth.owner (created_by, tenant_id, user_id)
-values ('test', 1, pg_temp.ctx_bigint('user_1'));
+select pg_temp.make_owner(pg_temp.ctx_bigint('user_1'), 1);
 
 select pg_temp.expect_true(
     auth.has_resource_access(pg_temp.ctx_bigint('user_1'), 'test-corr-hra-6', 'document', '{"id": 888}'::jsonb, 'delete', 1, false)

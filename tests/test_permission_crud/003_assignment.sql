@@ -56,13 +56,15 @@ select pg_temp.expect_eq(
      from auth.get_user_permissions(pg_temp.ctx_bigint('admin'), 'pc-corr-10', pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a')) up)
     , ':fx_ind_perm:t,asg_set:fx_ps_perm:t', 'tenant A admin reads both of the target''s permissions');
 
--- backlog B-19: the perm set row should say 'perm_set'. The case in get_user_permissions uses
--- `ps is not null`, which is false when any perm_set column is null (source is null here);
--- `ugm is not null` likewise fails for manual members (mapping_id null), so 'user_group' is never returned for them
+-- backlog B-19: the perm set row says 'assignment': get_user_permissions tests `ps is not null`, which is
+-- false when any perm_set column is null (source is null here); `ugm is not null` likewise fails for
+-- manual members (mapping_id null), so 'user_group' is never returned for them
+select pg_temp.known_issue('B-19', $q$
 select pg_temp.expect_eq(
     (select string_agg(format('%s:%s', up.__permission_inheritance_type, up.__permission_full_code), ',' order by up.__permission_full_code)
      from auth.get_user_permissions(pg_temp.ctx_bigint('admin'), 'pc-corr-10', pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a')) up)
-    , 'assignment:fx_ind_perm,assignment:fx_ps_perm', 'inheritance type of both rows (current behaviour, see backlog)');
+    , 'assignment:fx_ind_perm,perm_set:fx_ps_perm', 'inheritance type: assignment for the permission, perm_set for the set')
+$q$, 'inheritance type: assignment for the permission, perm_set for the set');
 
 select pg_temp.expect_count('select from auth.get_user_permissions({admin_b}, ''pc-corr-10'', {target}, {b})'
     , 0, 'tenant-B admin sees none of the target''s tenant-A permissions');

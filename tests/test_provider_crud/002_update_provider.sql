@@ -50,11 +50,13 @@ select pg_temp.expect_count('select * from auth.update_provider(''prov_test'', {
         , ''prov_test_missing'', null)'
     , 0, 'update of a missing provider returns no row');
 
--- backlog B-20: a missing provider should not be journaled as updated (like B-06)
+-- backlog B-20: the update of a missing provider is still journaled as 16002 (like B-06)
+select pg_temp.known_issue('B-20', $q$
 select pg_temp.expect_eq(
     (select count(*)::int
      from public.journal j
      where j.event_id = 16002
        and j.correlation_id = 'prov-test-upd-missing'
        and (j.keys ->> 'provider')::int = -1)
-    , 1, 'update of a missing provider is still journaled as 16002 (current behaviour)');
+    , 0, 'update of a missing provider is not journaled')
+$q$, 'update of a missing provider is not journaled');

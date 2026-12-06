@@ -55,11 +55,12 @@ select pg_temp.expect_eq(
 -- (100 via role, 200 via group role, 999 has no grant)
 -- ============================================================================
 select pg_temp.expect_eq(
-    (select count(*) from auth.filter_accessible_resources(
+    (select array_agg(r.__resource_id order by (r.__resource_id ->> 'id')::int)
+     from auth.filter_accessible_resources(
         pg_temp.ctx_bigint('user_2'), 'test-hra-7', 'asset',
         array['{"id": 100}'::jsonb, '{"id": 200}'::jsonb, '{"id": 999}'::jsonb],
-        'read'))
-    , 2, '2 out of 3 resources accessible');
+        'read') r)
+    , array['{"id": 100}'::jsonb, '{"id": 200}'::jsonb], 'assets 100 and 200 accessible, 999 not');
 
 -- ============================================================================
 -- get_resource_access_flags includes role sources: read (role) and write (direct)

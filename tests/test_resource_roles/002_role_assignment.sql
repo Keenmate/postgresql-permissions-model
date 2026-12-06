@@ -64,9 +64,9 @@ begin
 end $$;
 
 select pg_temp.expect_eq(
-    (select count(*) from auth.resource_role_assignment
+    (select array_agg(role_code order by role_code) from auth.resource_role_assignment
      where resource_type = 'asset' and resource_id = '{"id": 300}'::jsonb and user_id = pg_temp.ctx_bigint('user_3'))
-    , 2, '2 roles assigned in one call');
+    , array ['asset_editor', 'asset_reader'], '2 roles assigned in one call');
 
 -- ============================================================================
 -- revoke_resource_role removes specific role
@@ -79,9 +79,9 @@ select pg_temp.ctx_set('revoked', auth.revoke_resource_role('test', pg_temp.ctx_
 select pg_temp.expect_eq(pg_temp.ctx_bigint('revoked'), 1, '1 role revoked');
 
 select pg_temp.expect_eq(
-    (select count(*) from auth.resource_role_assignment
+    (select array_agg(role_code) from auth.resource_role_assignment
      where resource_type = 'asset' and resource_id = '{"id": 300}'::jsonb and user_id = pg_temp.ctx_bigint('user_3'))
-    , 1, '1 role remains (asset_editor)');
+    , array ['asset_editor'], '1 role remains (asset_editor)');
 
 -- ============================================================================
 -- revoke_resource_role null role_codes revokes all
@@ -105,6 +105,7 @@ select pg_temp.expect_eq(
 
 -- ============================================================================
 -- a caller without resources.grant_access cannot assign a role (user_3 holds no permission)
+-- (the other denials and the tenant-B admin are in 008)
 -- ============================================================================
 select pg_temp.expect_raises('select auth.assign_resource_role(''test'', {user_3}, ''test-rra-9'',
         ''asset'', ''{"id": 150}''::jsonb, _target_user_id := {user_3}, _role_codes := array[''asset_editor''])'

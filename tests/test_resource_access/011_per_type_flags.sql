@@ -84,7 +84,7 @@ select pg_temp.expect_eq((select __access_flags from auth.get_resource_types() w
 -- ============================================================================
 -- ensure_resource_types registers per-type flags
 -- ============================================================================
-select from auth.ensure_resource_types('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-7', '[
+select from auth.ensure_resource_types('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-7', '[
     {"code": "ptf_ensured", "title": "PTF Ensured",
      "key_schema": {"id": "bigint"},
      "access_flags": ["read", "write", "approve"]}
@@ -99,7 +99,7 @@ select pg_temp.expect_eq((select array_length(__access_flags, 1) from auth.get_r
 -- ============================================================================
 -- create_resource_type registers per-type flags
 -- ============================================================================
-select from auth.create_resource_type('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-8', 'ptf_created', 'PTF Created'
+select from auth.create_resource_type('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-8', 'ptf_created', 'PTF Created'
     , _key_schema := '{"id": "bigint"}'::jsonb, _access_flags := array ['read', 'delete'], _source := 'test');
 
 select pg_temp.expect_eq((select count(*) from const.resource_type_flag where resource_type_code = 'ptf_created')
@@ -142,7 +142,7 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- ensure_access_flags creates new global flags
 -- ============================================================================
-select from auth.ensure_access_flags('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-12', '[
+select from auth.ensure_access_flags('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-12', '[
     {"code": "ptf_comment", "title": "Comment"},
     {"code": "ptf_subscribe", "title": "Subscribe"}
 ]'::jsonb, _source := 'test');
@@ -153,7 +153,7 @@ select pg_temp.expect_eq((select count(*) from const.resource_access_flag where 
 -- ============================================================================
 -- ensure_access_flags is idempotent (same flag + one existing core flag)
 -- ============================================================================
-select from auth.ensure_access_flags('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-13', '[
+select from auth.ensure_access_flags('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-13', '[
     {"code": "ptf_comment", "title": "Comment"},
     {"code": "read", "title": "Read"}
 ]'::jsonb, _source := 'test');
@@ -174,7 +174,7 @@ select pg_temp.expect_eq((select count(*) from auth.get_access_flags(_source := 
 -- ensure_resource_type_flags sets exact flag set
 -- folder: read, write, delete, share -> read, write, approve
 -- ============================================================================
-select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-15', 'folder'
+select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-15', 'folder'
     , array ['read', 'write', 'approve']);
 
 select pg_temp.expect_eq((select count(*) from const.resource_type_flag where resource_type_code = 'folder')
@@ -189,7 +189,7 @@ select pg_temp.expect_true(
     , 'approve was added to folder');
 
 -- restore the original folder flags
-select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-15r', 'folder'
+select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-15r', 'folder'
     , array ['read', 'write', 'delete', 'share']);
 
 -- ============================================================================
@@ -203,13 +203,13 @@ begin
     perform unsecure.ensure_resource_access_partition('ptf_clearable');
 end $$;
 
-select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-16a', 'ptf_clearable'
+select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-16a', 'ptf_clearable'
     , array ['read', 'write']);
 
 select pg_temp.expect_eq((select count(*) from const.resource_type_flag where resource_type_code = 'ptf_clearable')
     , 2, 'ptf_clearable has 2 flags initially');
 
-select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-16b', 'ptf_clearable'
+select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-16b', 'ptf_clearable'
     , array []::text[]);
 
 select pg_temp.expect_eq((select count(*) from const.resource_type_flag where resource_type_code = 'ptf_clearable')
@@ -232,7 +232,7 @@ declare
 begin
     select count(*) from const.resource_type_flag where resource_type_code = 'document' into __count_before;
 
-    perform auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-17', 'document', null);
+    perform auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('type_admin'), 'test-ptf-17', 'document', null);
 
     perform pg_temp.expect_eq((select count(*) from const.resource_type_flag where resource_type_code = 'document')
         , __count_before, 'Null is no-op (flags unchanged)');

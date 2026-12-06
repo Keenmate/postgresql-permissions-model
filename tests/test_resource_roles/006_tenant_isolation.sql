@@ -8,11 +8,13 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- Same resource in different tenants has independent roles
 -- ============================================================================
--- role in tenant 2 by direct insert (the acting user lacks RBAC in tenant 2)
-insert into auth.resource_role_assignment (created_by, updated_by, tenant_id, resource_type, root_type, resource_id,
-                                           user_id, role_code, granted_by)
-values ('test', 'test', pg_temp.ctx_int('tenant_2'), 'asset', 'asset', '{"id": 100}'::jsonb,
-        pg_temp.ctx_bigint('user_3'), 'asset_editor', pg_temp.ctx_bigint('admin'));
+-- role in tenant 2, assigned by tenant 2's admin
+select pg_temp.expect_eq(
+    (select jsonb_agg(r.__role_code)
+     from auth.assign_resource_role('test', pg_temp.ctx_bigint('admin_b'), 'test-iso-2a', 'asset', '{"id": 100}'::jsonb
+         , _target_user_id := pg_temp.ctx_bigint('user_3'), _role_codes := array ['asset_editor']
+         , _tenant_id := pg_temp.ctx_int('tenant_2')) r)
+    , '["asset_editor"]'::jsonb, 'tenant 2''s admin assigns asset_editor in tenant 2');
 
 select pg_temp.expect_eq(
     jsonb_build_object(

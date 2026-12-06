@@ -121,6 +121,22 @@ select pg_temp.expect_raises('select * from auth.ensure_user_group_mappings(''te
         , ''[{"user_group_title": "Nonexistent Group ZZZZZ", "provider_code": "fx_prov", "mapped_role": "some_role"}]''::jsonb)'
     , '33011', 'Correctly raised error for invalid group title');
 
+-- backlog B-02: the 33011 message says "group id: 0" instead of naming the missing title
+select pg_temp.known_issue('B-02', $q$
+do $d$
+declare
+    __msg text;
+begin
+    begin
+        perform * from auth.ensure_user_group_mappings('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
+            , '[{"user_group_title": "Nonexistent Group ZZZZZ", "provider_code": "fx_prov", "mapped_role": "some_role"}]'::jsonb);
+    exception when sqlstate '33011' then
+        get stacked diagnostics __msg = message_text;
+    end;
+    perform pg_temp.expect_true(__msg like '%Nonexistent Group ZZZZZ%', 'the 33011 message names the missing group title');
+end $d$
+$q$, 'invalid group title named in the error');
+
 -- ============================================================================
 -- Mappings returned in order by user_group_mapping_id
 -- ============================================================================

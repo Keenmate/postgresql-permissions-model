@@ -39,9 +39,9 @@ select pg_temp.expect_raises('select * from auth.create_service_user_info(''t'',
 select pg_temp.expect_count('select from auth.user_info where username = ''svc_denied'''
     , 0, 'no service user created by the denied calls');
 
--- backlog B-13: create_service_user_info checks users.create_service_user in _tenant_id, but service users
--- are global (no tenant); expected: the permission in tenant 1 (as ensure_user_info, D-04), so 32001 here
-select pg_temp.expect_eq(
-    (select r.__username from auth.create_service_user_info('t', pg_temp.ctx_bigint('admin_b'), 'svc-b2'
-                                                          , _username := 'svc_from_b', _display_name := 'From B', _tenant_id := pg_temp.ctx_int('b')) r)
-    , 'svc_from_b', 'tenant-B admin creates a global service user from tenant B (current behaviour)');
+-- backlog B-13: create_service_user_info checks users.create_service_user in _tenant_id, not tenant 1
+-- (service users are global, as ensure_user_info, D-04), so tenant B's admin creates one from B
+select pg_temp.known_issue('B-13', $q$
+select pg_temp.expect_raises('select * from auth.create_service_user_info(''t'', {admin_b}, ''svc-b2'', _username := ''svc_from_b'', _display_name := ''From B'', _tenant_id := {b})'
+    , '32001', 'tenant-B admin cannot create a global service user from tenant B')
+$q$, 'tenant-B admin cannot create a global service user from tenant B');

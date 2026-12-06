@@ -40,7 +40,7 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- delete_provider for a non-existent code
 -- ============================================================================
--- backlog B-07: should return no rows (or raise); it returns one row with a null __provider_id
+-- backlog B-07 (decision pending: no rows or raise): it returns one row with a null __provider_id
 select pg_temp.expect_eq(
     (select jsonb_agg(p.__provider_id)
      from auth.delete_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-del2', 'prov_nonexistent_xyz') p)

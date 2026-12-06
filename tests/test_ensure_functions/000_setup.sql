@@ -14,7 +14,8 @@
 --   admin_b    tenant-B admin with the same permissions in tenant B only
 --   holder     plain user, holds the doomed permission in 005
 --   nobody     user without any permission
---   mapped_group, fs_map_group   (set in 004 / 008) group ids
+--   mapped_group, fs_map_group, other_map_group, doomed_group   (set in 004 / 007 / 008) group ids
+--   doomed_perm, fs_doom_set (005), doomed_tmpl, tmpl_* (009 / 010)
 -- ============================================================================
 do $$
 declare

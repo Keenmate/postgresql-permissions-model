@@ -25,14 +25,15 @@ select pg_temp.expect_eq(
     , 'fxsrch_a_in,fxsrch_a_out'
     , 'tenant-1 reader with search_all in tenant 1 only narrows to tenant a');
 
--- backlog B-22: search_api_keys should return inbound keys only;
--- it returns the outbound ones too
+-- backlog B-22: search_api_keys returns the outbound keys too (I-06-12: inbound only)
+select pg_temp.known_issue('B-22', $q$
 select pg_temp.expect_eq(
-    (select string_agg(s.__api_key, ',' order by s.__api_key)
+    (select count(*)
      from auth.search_api_keys(pg_temp.ctx_bigint('t1_reader'), _search_criteria := '{"search_text": "outbound"}'::jsonb) s
      where s.__api_key like 'fxsrch%')
-    , 'fxsrch_a_out,fxsrch_b_out'
-    , 'search_api_keys currently returns outbound keys too (I-06-12, should be inbound only)');
+    , 0::bigint
+    , 'search_api_keys returns no outbound keys (I-06-12, inbound only)')
+$q$, 'search_api_keys returns no outbound keys (I-06-12, inbound only)');
 
 select pg_temp.expect_eq(
     (select string_agg(s.__api_key || ':' || (s.__tenant_id = pg_temp.ctx_int('b')), ',' order by s.__api_key)

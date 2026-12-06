@@ -23,12 +23,13 @@ select pg_temp.expect_eq(
     , 'step 1 returned the user and hash, step 2 returned 10010');
 
 select pg_temp.expect_eq(
-    (select jsonb_build_object('logged_in', count(*) filter (where event_type_code = 'user_logged_in') > 0
-                             , 'login_failed', count(*) filter (where event_type_code = 'user_login_failed') > 0)
+    (select jsonb_build_object('logged_in', count(*) filter (where event_type_code = 'user_logged_in')
+                             , 'login_failed', count(*) filter (where event_type_code = 'user_login_failed'))
      from auth.user_event
-     where correlation_id = 'test-corr-06')
-    , jsonb_build_object('logged_in', true, 'login_failed', false)
-    , 'user_logged_in logged, no login failure event');
+     where correlation_id = 'test-corr-06'
+       and target_user_id = pg_temp.ctx_bigint('user'))
+    , jsonb_build_object('logged_in', 1, 'login_failed', 0)
+    , 'one user_logged_in event, no login failure event');
 
 -- ============================================================================
 -- Wrong password -> 33001 and the failure event persists

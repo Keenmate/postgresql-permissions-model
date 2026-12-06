@@ -48,8 +48,10 @@ select pg_temp.expect_raises('select * from auth.get_user_by_provider_oid({admin
 -- ============================================================================
 -- get_user_last_selected_tenant: self is free, others need users.get_data in tenant 1 (D-20)
 -- ============================================================================
--- no setter is tested here: set the column directly
-update auth.user_info set last_selected_tenant_id = pg_temp.ctx_int('a') where user_id = pg_temp.ctx_bigint('user');
+-- the user selects tenant A itself (self-service, member of A through its direct grant);
+-- the setter is tested in test_audit_and_user_ops
+select auth.update_user_last_selected_tenant('idp_test', pg_temp.ctx_bigint('user'), 'idp-select', pg_temp.ctx_bigint('user')
+    , (select t.uuid::text from auth.tenant t where t.tenant_id = pg_temp.ctx_int('a')));
 
 select pg_temp.expect_eq(
     (select jsonb_build_object('tenant', r.__tenant_id, 'code', r.__tenant_code)
@@ -67,7 +69,6 @@ select pg_temp.expect_raises('select * from auth.get_user_last_selected_tenant({
 select pg_temp.expect_raises('select * from auth.get_user_last_selected_tenant({admin_b}, ''idp-tenant-b'', {user}, {b})'
     , '32001', 'tenant-B admin cannot read a user''s last selected tenant');
 
-update auth.user_info set last_selected_tenant_id = null where user_id = pg_temp.ctx_bigint('user');
-
-select pg_temp.expect_count('select * from auth.get_user_last_selected_tenant({idadmin}, ''idp-notenant'', {user})'
+-- nobody has never selected a tenant (there is no API to clear the selection)
+select pg_temp.expect_count('select * from auth.get_user_last_selected_tenant({idadmin}, ''idp-notenant'', {nobody})'
     , 0, 'no row when last_selected_tenant_id is null');

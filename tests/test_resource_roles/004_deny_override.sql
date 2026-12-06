@@ -36,10 +36,10 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- get_resource_access_flags excludes denied flags
 -- ============================================================================
-select pg_temp.expect_true(
-    'write' != all((select array_agg(f.__access_flag order by f.__access_flag)
-                    from auth.get_resource_access_flags(pg_temp.ctx_bigint('user_2'), 'test-deny-4', 'asset', '{"id": 200}'::jsonb) f)::text[])
-    , 'Write excluded from flags');
+select pg_temp.expect_eq(
+    (select array_agg(distinct f.__access_flag order by f.__access_flag)
+     from auth.get_resource_access_flags(pg_temp.ctx_bigint('user_2'), 'test-deny-4', 'asset', '{"id": 200}'::jsonb) f)
+    , array ['delete', 'export', 'read'], 'Write excluded from flags: exactly delete, export, read remain');
 
 -- ============================================================================
 -- Revoking the read deny on asset 100 restores role-derived access

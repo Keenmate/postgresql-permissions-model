@@ -1,4 +1,4 @@
 {
   "name": "Token CRUD",
-  "description": "Token management functions: create, validate, set as used, set as failed, expiration handling"
+  "description": "Token management: create, validate, set as used / failed (and *_by_token), journal entries, invalidation, permissions (none, exact, tenant B only), expiry through the API path"
 }

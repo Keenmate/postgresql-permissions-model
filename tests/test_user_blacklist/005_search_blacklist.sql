@@ -46,9 +46,9 @@ select pg_temp.expect_raises('select * from auth.search_blacklist({nobody}, ''bl
 select pg_temp.expect_raises('select * from auth.search_blacklist({admin_b}, ''bl-search-b1'')'
     , '32001', 'tenant-B admin cannot search the blacklist in tenant 1');
 
--- backlog B-13: search_blacklist checks users.search_blacklist in _tenant_id, while the blacklist is app-wide
--- and create/delete need the permission in tenant 1; expected: 32001 for a tenant-B admin
-select pg_temp.expect_eq(
-    (select count(*) from auth.search_blacklist(pg_temp.ctx_bigint('admin_b'), 'bl-search-b2', '{"search_text": "blacklisted-aad-uid"}'::jsonb
-                                              , _tenant_id := pg_temp.ctx_int('b')))
-    , 1::bigint, 'tenant-B admin reads the app-wide blacklist from tenant B (current behaviour)');
+-- backlog B-13: search_blacklist checks users.search_blacklist in _tenant_id, not tenant 1 (the blacklist
+-- is app-wide, create/delete need tenant 1), so tenant B's admin reads it from B
+select pg_temp.known_issue('B-13', $q$
+select pg_temp.expect_raises('select * from auth.search_blacklist({admin_b}, ''bl-search-b2'', ''{"search_text": "blacklisted-aad-uid"}''::jsonb, _tenant_id := {b})'
+    , '32001', 'tenant-B admin cannot read the app-wide blacklist from tenant B')
+$q$, 'tenant-B admin cannot read the app-wide blacklist from tenant B');

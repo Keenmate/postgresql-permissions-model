@@ -27,11 +27,9 @@ select pg_temp.expect_eq(
 select pg_temp.expect_raises('select * from auth.get_provider_users(''prov_test'', {prov_none}, ''prov-test-gpu-deny'', ''prov_test_1'')'
     , '32001', 'caller without providers.get_users cannot list provider users');
 
--- backlog B-13: get_provider_users checks providers.get_users in _tenant_id and lists every user of the
--- global provider; a tenant-b caller should be refused (permission in tenant 1) or see only b's members.
--- The user here belongs to no tenant, yet tenant b's admin sees them.
-select pg_temp.expect_eq(
-    (select array_agg(gpu.__user_id)
-     from auth.get_provider_users('prov_test', pg_temp.ctx_bigint('admin_b'), 'prov-test-gpu-b', 'prov_test_1', pg_temp.ctx_int('b')) gpu)
-    , array[pg_temp.ctx_bigint('user')]
-    , 'tenant-b admin lists the users of a global provider (current behaviour)');
+-- backlog B-13: get_provider_users checks providers.get_users in _tenant_id, not tenant 1, so tenant b's
+-- admin lists every user of the global provider (the user here belongs to no tenant)
+select pg_temp.known_issue('B-13', $q$
+select pg_temp.expect_raises('select * from auth.get_provider_users(''prov_test'', {admin_b}, ''prov-test-gpu-b'', ''prov_test_1'', {b})'
+    , '32001', 'tenant-b admin cannot list the users of a global provider (permission in tenant 1)')
+$q$, 'tenant-b admin cannot list the users of a global provider (permission in tenant 1)');

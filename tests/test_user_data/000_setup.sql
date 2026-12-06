@@ -1,25 +1,14 @@
--- admin (system_admin perm set), two regular users without permissions
+-- callers hold exactly one permission each, in tenant 1 or only in tenant B (D-04/D-20: user data is
+-- global, so the permission counts in tenant 1); user_1 / user_2 / nobody hold no permissions
 do $$
 declare
-    __admin_id  bigint;
-    __user_id_1 bigint;
-    __user_id_2 bigint;
+    __b int := pg_temp.new_tenant('b');
 begin
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('test', 'test', 'UD Admin', 'ud_admin', 'ud_admin@test.com', 'ud_admin@test.com', 'ud_admin@test.com', true)
-    returning user_id into __admin_id;
-
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('test', 'test', 'UD User 1', 'ud_user_1', 'ud_user_1@test.com', 'ud_user_1@test.com', 'ud_user_1@test.com', true)
-    returning user_id into __user_id_1;
-
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('test', 'test', 'UD User 2', 'ud_user_2', 'ud_user_2@test.com', 'ud_user_2@test.com', 'ud_user_2@test.com', true)
-    returning user_id into __user_id_2;
-
-    perform unsecure.assign_permission_as_system(null::integer, __admin_id, 'system_admin');
-
-    perform pg_temp.ctx_set('admin', __admin_id);
-    perform pg_temp.ctx_set('user_1', __user_id_1);
-    perform pg_temp.ctx_set('user_2', __user_id_2);
+    perform pg_temp.new_admin('writer', 1, array['users.update_user_data']);
+    perform pg_temp.new_admin('reader', 1, array['users.get_data']);
+    perform pg_temp.new_admin('writer_b', __b, array['users.update_user_data']);
+    perform pg_temp.new_admin('reader_b', __b, array['users.get_data']);
+    perform pg_temp.new_user('nobody');
+    perform pg_temp.new_user('user_1');
+    perform pg_temp.new_user('user_2');
 end $$;

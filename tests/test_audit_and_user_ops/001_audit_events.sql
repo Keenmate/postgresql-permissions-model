@@ -53,9 +53,11 @@ select pg_temp.expect_raises('select * from auth.get_user_audit_trail({auditor_b
     , '32001', 'tenant-B auditor cannot read the audit trail across tenants from tenant 1');
 
 -- backlog B-11: the user_event part of get_user_audit_trail is not filtered by tenant (user_event has no
--- tenant), so a tenant-B auditor reads the events of a user who is not a member of B; expected: 0 rows (the journal part is filtered: A's grant entry is left out)
+-- tenant), so a tenant-B auditor reads the events of a user who is not a member of B
+select pg_temp.known_issue('B-11', $q$
 select pg_temp.expect_count('select * from auth.get_user_audit_trail({auditor_b}, ''aud-trail-b2'', ''{"target_user_id": {user}}''::jsonb, 1, 50, {b})'
-    , 3, 'tenant-B auditor reads a tenant-A user''s audit trail (current behaviour)');
+    , 0, 'tenant-B auditor reads no audit trail of a tenant-A user')
+$q$, 'tenant-B auditor reads no audit trail of a tenant-A user');
 
 -- ============================================================================
 -- auth.get_security_events
@@ -77,11 +79,13 @@ select pg_temp.expect_raises('select * from auth.get_security_events({nobody}, '
     , '32001', 'a user without permission cannot read security events');
 
 -- backlog B-11: the user_event part of get_security_events is not filtered by tenant, so a tenant-B
--- auditor sees every tenant's failed logins; expected: 0 rows for a tenant-A user
+-- auditor sees every tenant's failed logins
+select pg_temp.known_issue('B-11', $q$
 select pg_temp.expect_eq(
     (select count(*) from auth.get_security_events(pg_temp.ctx_bigint('auditor_b'), 'aud-sec-b', null, 1, 100, pg_temp.ctx_int('b')) r
      where r.__correlation_id = 'aud-sec')
-    , 1::bigint, 'tenant-B auditor sees a tenant-A user''s failed login (current behaviour)');
+    , 0::bigint, 'tenant-B auditor sees no failed login of a tenant-A user')
+$q$, 'tenant-B auditor sees no failed login of a tenant-A user');
 
 -- ============================================================================
 -- auth.search_user_events filters by event_type_code
@@ -102,6 +106,8 @@ select pg_temp.expect_raises('select * from auth.search_user_events({nobody}, ''
     , '32001', 'a user without permission cannot search user events');
 
 -- backlog B-11: search_user_events resolves the tenant but never filters by it, so a tenant-B auditor
--- finds every tenant's events; expected: 0 rows for a tenant-A user
+-- finds every tenant's events
+select pg_temp.known_issue('B-11', $q$
 select pg_temp.expect_count('select * from auth.search_user_events({auditor_b}, ''aud-search-b'', ''{"correlation_id": "aud-search"}''::jsonb, 1, 50, {b})'
-    , 2, 'tenant-B auditor finds a tenant-A user''s events (current behaviour)');
+    , 0, 'tenant-B auditor finds no events of a tenant-A user')
+$q$, 'tenant-B auditor finds no events of a tenant-A user');

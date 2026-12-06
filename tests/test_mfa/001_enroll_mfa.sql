@@ -4,8 +4,8 @@
 select pg_temp.expect_raises('select * from auth.enroll_mfa(''t'', {mfa_nobody}, ''test-corr-mfa-01x'', {mfa_user}, ''totp'', ''secret'')'
     , '32001', 'caller without mfa.enroll_mfa cannot enroll another user');
 
--- backlog B-23: D-04 recommends own MFA without a permission (like own password); v2.9 kept it
--- permission-only, so a user without mfa.enroll_mfa cannot enroll themselves
+-- backlog B-23 (decision pending): D-04 recommends own MFA without a permission (like own password);
+-- v2.9 kept it permission-only, so a user without mfa.enroll_mfa cannot enroll themselves
 select pg_temp.expect_raises('select * from auth.enroll_mfa(''t'', {mfa_nobody}, ''test-corr-mfa-01y'', {mfa_nobody}, ''totp'', ''secret'')'
     , '32001', 'caller without mfa.enroll_mfa cannot enroll themselves (no self-service)');
 

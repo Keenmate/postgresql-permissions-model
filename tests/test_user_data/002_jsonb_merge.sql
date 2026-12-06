@@ -6,7 +6,7 @@
 -- ============================================================================
 do $$
 begin
-    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-1'
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-1'
         , pg_temp.ctx_bigint('user_1'), _settings := '{"locale": "en", "timezone": "UTC"}'::jsonb) u));
 end $$;
 
@@ -17,72 +17,68 @@ select pg_temp.expect_eq(pg_temp.ctx_jsonb('r') -> '__settings', '{"locale": "en
 -- ============================================================================
 do $$
 begin
-    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-2'
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-2'
         , pg_temp.ctx_bigint('user_1'), _settings := '{"locale": "cs"}'::jsonb) u));
 end $$;
 
-select pg_temp.expect_eq(
-    jsonb_build_object('locale', pg_temp.ctx_jsonb('r') -> '__settings' ->> 'locale'
-                     , 'timezone', pg_temp.ctx_jsonb('r') -> '__settings' ->> 'timezone')
-    , jsonb_build_object('locale', 'cs', 'timezone', 'UTC'), 'locale changed, timezone preserved');
+select pg_temp.expect_eq(pg_temp.ctx_jsonb('r') -> '__settings', '{"locale": "cs", "timezone": "UTC"}'::jsonb
+    , 'locale changed, timezone preserved');
 
 -- ============================================================================
 -- Settings - add new key alongside existing
 -- ============================================================================
 do $$
 begin
-    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-3'
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-3'
         , pg_temp.ctx_bigint('user_1'), _settings := '{"notifications": true}'::jsonb) u));
 end $$;
 
-select pg_temp.expect_eq(
-    jsonb_build_object('keys', (select count(*) from jsonb_object_keys(pg_temp.ctx_jsonb('r') -> '__settings'))
-                     , 'notifications', (pg_temp.ctx_jsonb('r') -> '__settings' ->> 'notifications')::boolean)
-    , jsonb_build_object('keys', 3, 'notifications', true), '3 keys total, notifications added');
+select pg_temp.expect_eq(pg_temp.ctx_jsonb('r') -> '__settings'
+    , '{"locale": "cs", "timezone": "UTC", "notifications": true}'::jsonb, 'notifications added next to the other keys');
 
 -- ============================================================================
 -- Remove key by passing null value
 -- ============================================================================
 do $$
 begin
-    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-4'
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-4'
         , pg_temp.ctx_bigint('user_1'), _settings := '{"timezone": null}'::jsonb) u));
 end $$;
 
-select pg_temp.expect_eq(
-    jsonb_build_object('timezone', pg_temp.ctx_jsonb('r') -> '__settings' ? 'timezone'
-                     , 'locale', pg_temp.ctx_jsonb('r') -> '__settings' ? 'locale'
-                     , 'notifications', pg_temp.ctx_jsonb('r') -> '__settings' ? 'notifications')
-    , jsonb_build_object('timezone', false, 'locale', true, 'notifications', true), 'timezone removed, others preserved');
+select pg_temp.expect_eq(pg_temp.ctx_jsonb('r') -> '__settings', '{"locale": "cs", "notifications": true}'::jsonb
+    , 'timezone removed, others preserved');
 
 -- ============================================================================
 -- Preferences - independent from settings
 -- ============================================================================
 do $$
 begin
-    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-5'
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-5'
         , pg_temp.ctx_bigint('user_1'), _preferences := '{"theme": "dark", "sidebar_collapsed": true}'::jsonb) u));
 end $$;
 
 select pg_temp.expect_eq(
-    jsonb_build_object('theme', pg_temp.ctx_jsonb('r') -> '__preferences' ->> 'theme'
-                     , 'has_locale', pg_temp.ctx_jsonb('r') -> '__settings' ? 'locale')
-    , jsonb_build_object('theme', 'dark', 'has_locale', true), 'Preferences set without affecting settings');
+    jsonb_build_object('preferences', pg_temp.ctx_jsonb('r') -> '__preferences', 'settings', pg_temp.ctx_jsonb('r') -> '__settings'
+                     , 'custom_data', pg_temp.ctx_jsonb('r') -> '__custom_data')
+    , jsonb_build_object('preferences', '{"theme": "dark", "sidebar_collapsed": true}'::jsonb
+                       , 'settings', '{"locale": "cs", "notifications": true}'::jsonb, 'custom_data', '{}'::jsonb)
+    , 'Preferences set without affecting settings');
 
 -- ============================================================================
 -- Custom data - independent from both
 -- ============================================================================
 do $$
 begin
-    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-6'
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-6'
         , pg_temp.ctx_bigint('user_1'), _custom_data := '{"employee_number": "E-1234", "department": "engineering"}'::jsonb) u));
 end $$;
 
 select pg_temp.expect_eq(
-    jsonb_build_object('employee_number', pg_temp.ctx_jsonb('r') -> '__custom_data' ->> 'employee_number'
-                     , 'theme', pg_temp.ctx_jsonb('r') -> '__preferences' ->> 'theme'
-                     , 'has_locale', pg_temp.ctx_jsonb('r') -> '__settings' ? 'locale')
-    , jsonb_build_object('employee_number', 'E-1234', 'theme', 'dark', 'has_locale', true)
+    jsonb_build_object('preferences', pg_temp.ctx_jsonb('r') -> '__preferences', 'settings', pg_temp.ctx_jsonb('r') -> '__settings'
+                     , 'custom_data', pg_temp.ctx_jsonb('r') -> '__custom_data')
+    , jsonb_build_object('preferences', '{"theme": "dark", "sidebar_collapsed": true}'::jsonb
+                       , 'settings', '{"locale": "cs", "notifications": true}'::jsonb
+                       , 'custom_data', '{"employee_number": "E-1234", "department": "engineering"}'::jsonb)
     , 'Custom data set, settings + preferences unchanged');
 
 -- ============================================================================
@@ -90,7 +86,7 @@ select pg_temp.expect_eq(
 -- ============================================================================
 do $$
 begin
-    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-7'
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-7'
         , pg_temp.ctx_bigint('user_2'), _first_name := 'Alice', _settings := '{"locale": "de"}'::jsonb
         , _preferences := '{"items_per_page": 50}'::jsonb, _custom_data := '{"cost_center": "CC-100"}'::jsonb) u));
 end $$;
@@ -111,6 +107,6 @@ select pg_temp.expect_eq(
                              , 'locale', u.__settings ->> 'locale'
                              , 'items_per_page', (u.__preferences ->> 'items_per_page')::integer
                              , 'cost_center', u.__custom_data ->> 'cost_center')
-     from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-8', pg_temp.ctx_bigint('user_2'), _first_name := 'Bob') u)
+     from auth.update_user_data('test_ud', pg_temp.ctx_bigint('writer'), 'test-merge-8', pg_temp.ctx_bigint('user_2'), _first_name := 'Bob') u)
     , jsonb_build_object('first_name', 'Bob', 'locale', 'de', 'items_per_page', 50, 'cost_center', 'CC-100')
     , 'Name changed, all jsonb preserved');

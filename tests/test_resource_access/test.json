@@ -1,4 +1,4 @@
 {
   "name": "Resource Access (ACL) Test Suite",
-  "description": "Tests for resource-based authorization: grant/deny/revoke, has_resource_access, deny-overrides, bulk filter, tenant isolation, cascade deletes"
+  "description": "Tests for resource-based authorization: grant/deny/revoke, has_resource_access, deny-overrides, bulk filter, tenant isolation, cascade deletes; callers hold exactly the resources.* permission each function checks, denials for a caller without it and a tenant-B admin"
 }

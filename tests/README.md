@@ -94,6 +94,23 @@ end $$;
 `new_admin` is the way to get a caller that is not user 1: it holds exactly the listed permissions in
 one tenant.
 
+## Known bugs
+
+A case that fails because of a bug in `audit/backlog.md` asserts the **correct** behaviour and is wrapped
+in debee's `pg_temp.known_issue` (debee 1.6+). It prints `KNOWN ISSUE: ...`, counted on its own summary
+line, and doesn't fail the run; once the bug is fixed the case fails until the wrapper is removed.
+
+```sql
+-- backlog B-11: search_user_events doesn't filter by tenant
+select pg_temp.known_issue('B-11', $q$
+    select pg_temp.expect_count('select * from auth.search_user_events(''t'', {auditor_b}, null, {b})', 0
+        , 'tenant-B auditor sees no tenant-A events')
+$q$, 'tenant-B auditor sees no tenant-A events');
+```
+
+`known_issue` doesn't fill `{key}` placeholders; the `expect_*` inside it does. Open decisions (not bugs
+yet) keep asserting today's behaviour with a `-- backlog B-NN (decision pending)` comment.
+
 ## Rules
 
 - Don't call security-relevant functions as user 1: it passes every permission check straight away. Use

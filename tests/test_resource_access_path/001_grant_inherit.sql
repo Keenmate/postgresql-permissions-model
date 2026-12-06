@@ -7,9 +7,13 @@ select from auth.assign_resource_access(_created_by := 'test', _user_id := pg_te
 
 -- grant read on ancestor path
 select pg_temp.expect_eq(
-    (select count(*) from auth.resource_access
-     where user_id = pg_temp.ctx_bigint('user2') and resource_path = 'srv.data.org_123'::ext.ltree and access_flag = 'read')
-    , 1::bigint, 'Path grant row created');
+    (select jsonb_agg(jsonb_build_object('path', ra.resource_path::text, 'id', ra.resource_id, 'flag', ra.access_flag
+                                       , 'deny', ra.is_deny, 'tenant', ra.tenant_id, 'granted_by', ra.granted_by))
+     from auth.resource_access ra
+     where ra.user_id = pg_temp.ctx_bigint('user2') and ra.resource_path <@ 'srv'::ext.ltree)
+    , jsonb_build_array(jsonb_build_object('path', 'srv.data.org_123', 'id', '{}'::jsonb, 'flag', 'read', 'deny', false
+                                         , 'tenant', 1, 'granted_by', pg_temp.ctx_bigint('actor')))
+    , 'one path grant row: srv.data.org_123, empty id, read, tenant 1, granted by actor');
 
 -- check on exact ancestor path
 select pg_temp.expect_true(auth.has_resource_access(_user_id := pg_temp.ctx_bigint('user2'), _correlation_id := null

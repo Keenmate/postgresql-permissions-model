@@ -30,28 +30,45 @@ select pg_temp.expect_eq(
     , false, 'Child deny blocks parent role cascade');
 
 -- ============================================================================
--- Deleting a role cascades to assignments (FK)
+-- auth.delete_resource_role on a role that has assignments: it does not refuse,
+-- the assignments go with it (FK on delete cascade), in every tenant
 -- ============================================================================
-do $$
-declare
-    __admin bigint := pg_temp.ctx_bigint('admin');
-begin
-    insert into const.resource_role (code, resource_type, source) values ('temp_role', 'asset', 'test_roles');
-    insert into const.resource_role_flag (resource_role_code, access_flag_code) values ('temp_role', 'read');
+select from auth.create_resource_role('test', pg_temp.ctx_bigint('role_admin'), 'test-hier-3a',
+    'temp_role', 'asset', 'Temp Role', _access_flags := array['read'], _source := 'test_roles');
 
-    perform auth.assign_resource_role('test', __admin, 'test-hier-3',
-        'asset', '{"id": 500}'::jsonb,
-        _target_user_id := __admin,
-        _role_codes := array['temp_role']);
+-- user_3 holds temp_role on asset 500 in tenant 1, and in tenant 2 (assigned by tenant 2's admin)
+select from auth.assign_resource_role('test', pg_temp.ctx_bigint('admin'), 'test-hier-3b',
+    'asset', '{"id": 500}'::jsonb, _target_user_id := pg_temp.ctx_bigint('user_3'), _role_codes := array['temp_role']);
 
-    perform pg_temp.assert_true(exists(select from auth.resource_role_assignment where role_code = 'temp_role')
-        , 'assignment exists before delete');
+select from auth.assign_resource_role('test', pg_temp.ctx_bigint('admin_b'), 'test-hier-3c',
+    'asset', '{"id": 500}'::jsonb, _target_user_id := pg_temp.ctx_bigint('user_3'), _role_codes := array['temp_role']
+    , _tenant_id := pg_temp.ctx_int('tenant_2'));
 
-    delete from const.resource_role where code = 'temp_role';
+select pg_temp.expect_eq(
+    (select jsonb_object_agg(t.k, auth.has_resource_access(pg_temp.ctx_bigint('user_3'), 'test-hier-3d', 'asset', '{"id": 500}'::jsonb
+                                                         , 'read', t.tenant_id, false))
+     from (values ('t1', 1), ('t2', pg_temp.ctx_int('tenant_2'))) t(k, tenant_id))
+    , '{"t1": true, "t2": true}'::jsonb, 'temp_role gives user_3 read on asset 500 in both tenants');
 
-    perform pg_temp.expect_eq((select count(*) from auth.resource_role_assignment where role_code = 'temp_role')
-        , 0, 'Role deletion cascaded to assignments');
-end $$;
+select pg_temp.expect_eq(auth.delete_resource_role('test', pg_temp.ctx_bigint('role_admin'), 'test-hier-3e', 'temp_role')
+    , 1::bigint, 'delete_resource_role deletes a role that has assignments (returns 1)');
+
+select pg_temp.expect_eq(
+    jsonb_build_object(
+        'role', exists(select from const.resource_role where code = 'temp_role'),
+        'flags', (select count(*) from const.resource_role_flag where resource_role_code = 'temp_role'),
+        'assignments', (select count(*) from auth.resource_role_assignment where role_code = 'temp_role'))
+    , '{"role": false, "flags": 0, "assignments": 0}'::jsonb
+    , 'role, its flags and its assignments in both tenants are gone');
+
+select pg_temp.expect_eq(
+    (select jsonb_object_agg(t.k, auth.has_resource_access(pg_temp.ctx_bigint('user_3'), 'test-hier-3f', 'asset', '{"id": 500}'::jsonb
+                                                         , 'read', t.tenant_id, false))
+     from (values ('t1', 1), ('t2', pg_temp.ctx_int('tenant_2'))) t(k, tenant_id))
+    , '{"t1": false, "t2": false}'::jsonb, 'user_3 lost the read on asset 500 in both tenants');
+
+select pg_temp.expect_raises('select auth.delete_resource_role(''test'', {role_admin}, ''test-hier-3g'', ''temp_role'')'
+    , '35007', 'deleting the role again: role not found');
 
 -- ============================================================================
 -- get_resource_access_matrix includes role-derived flags

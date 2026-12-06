@@ -134,16 +134,18 @@ select pg_temp.expect_eq(
     , jsonb_build_object('title', 'Test Outbound Key 1', 'url', 'https://api.alpha.example.com')
     , 'tenant a''s key unchanged by the denied updates');
 
--- backlog B-06: an update that changed nothing should not be journaled
+-- backlog B-06: the no-op cross-tenant update is still journaled as 14002
+select pg_temp.known_issue('B-06', $q$
 select pg_temp.expect_eq(
     (select count(*)::int
      from public.journal j
      where j.event_id = 14002
        and j.correlation_id = 'oak-corr-upd-b'
        and (j.keys ->> 'api_key')::int = pg_temp.ctx_int('key1'))
-    , 1, 'the no-op cross-tenant update is still journaled as 14002 (current behaviour)');
+    , 0, 'the no-op cross-tenant update is not journaled')
+$q$, 'the no-op cross-tenant update is not journaled');
 
--- backlog B-06: an inbound key id should return no row; the return select doesn't filter key_type
+-- an inbound key for the next case
 do $$
 begin
     perform pg_temp.ctx_set('inbound', (select r.__api_key_id
@@ -151,12 +153,12 @@ begin
                                             , 'Inbound Key', null, null, null, _tenant_id := pg_temp.ctx_int('a')) r));
 end $$;
 
-select pg_temp.expect_eq(
-    (select jsonb_agg(jsonb_build_object('id', r.__api_key_id, 'title', r.__title))
-     from auth.update_outbound_api_key('oak_test', pg_temp.ctx_bigint('oak_admin'), 'oak-corr-upd-inbound', pg_temp.ctx_int('inbound')
-         , 'Renamed Inbound', null, _tenant_id := pg_temp.ctx_int('a')) r)
-    , jsonb_build_array(jsonb_build_object('id', pg_temp.ctx_int('inbound'), 'title', 'Inbound Key'))
-    , 'update_outbound_api_key on an inbound key returns that key unchanged (current behaviour)');
+-- backlog B-06: the return select doesn't filter key_type, so an inbound key id returns that key
+select pg_temp.known_issue('B-06', $q$
+select pg_temp.expect_count('select * from auth.update_outbound_api_key(''oak_test'', {oak_admin}, ''oak-corr-upd-inbound'', {inbound}
+        , ''Renamed Inbound'', null, _tenant_id := {a})'
+    , 0, 'update_outbound_api_key on an inbound key returns no row')
+$q$, 'update_outbound_api_key on an inbound key returns no row');
 
 -- ============================================================================
 -- update_outbound_api_key modifies title, description, service_url
@@ -197,7 +199,8 @@ select pg_temp.expect_raises('select auth.update_outbound_api_key_secret(''oak_t
         , ''\xAAAA''::bytea, {a})'
     , '32001', 'caller without api_keys.update_api_secret cannot rotate a secret');
 
--- backlog B-06 (to check): a key in another tenant raises SQLSTATE 02000 (no_data), not a project code
+-- backlog B-06 (to check): a key in another tenant raises SQLSTATE 02000 (no_data), not a project code;
+-- no project code is specified yet, so this pins the current behaviour
 select pg_temp.expect_raises('select auth.update_outbound_api_key_secret(''oak_test'', {admin_b}, ''oak-corr-rot-b'', {key1}
         , ''\xAAAA''::bytea, {b})'
     , '02000', 'tenant-b admin cannot rotate tenant a''s secret');
@@ -252,7 +255,8 @@ end $$;
 select pg_temp.expect_raises('select auth.delete_outbound_api_key(''oak_test'', {oak_reader}, ''oak-corr-del-deny'', {key2}, {a})'
     , '32001', 'caller without api_keys.delete_api_key cannot delete an outbound key');
 
--- backlog B-06 (to check): a key in another tenant raises SQLSTATE 02000 (no_data), not a project code
+-- backlog B-06 (to check): a key in another tenant raises SQLSTATE 02000 (no_data), not a project code;
+-- no project code is specified yet, so this pins the current behaviour
 select pg_temp.expect_raises('select auth.delete_outbound_api_key(''oak_test'', {admin_b}, ''oak-corr-del-b'', {key2}, {b})'
     , '02000', 'tenant-b admin cannot delete tenant a''s key');
 
@@ -288,7 +292,8 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- delete / update secret raise for a non-existent key
 -- ============================================================================
--- backlog B-06 (to check): SQLSTATE 02000 (no_data) rather than a project code
+-- backlog B-06 (to check): SQLSTATE 02000 (no_data) rather than a project code; none specified yet,
+-- so these pin the current behaviour
 select pg_temp.expect_raises('select auth.delete_outbound_api_key(''oak_test'', {oak_admin}, ''oak-corr-del-err'', -1, {a})'
     , '02000', 'delete correctly raised not found');
 

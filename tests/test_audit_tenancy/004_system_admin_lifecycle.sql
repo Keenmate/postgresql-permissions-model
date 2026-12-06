@@ -28,14 +28,19 @@ select pg_temp.expect_eq(
     , 'Audit05 Tenant D, audit05_d', 'sysadmin created tenant D');
 
 -- ============================================================================
--- is_removable and code of B need tenants.update_tenant in tenant 1; the function
--- also checks the permission in B itself first (_tenant_id), so sysadmin
--- (full_admin in tenant 1 only) is refused
--- backlog B-16: a tenant-1 admin should change another tenant's is_removable/code
--- without holding tenants.update_tenant in that tenant
+-- is_removable and code of B need tenants.update_tenant in tenant 1
+-- backlog B-16: the function checks the permission in B itself first (_tenant_id), so sysadmin
+-- (full_admin in tenant 1 only) is refused with 32001
 -- ============================================================================
-select pg_temp.expect_raises('select auth.update_tenant(''audit05'', {sysadmin}, ''audit05-t4'', {b_id}, ''Audit05 Tenant B renamed'', _code := ''audit05_b_new'', _is_removable := false)'
-    , '32001', 'sysadmin changes B''s is_removable and code (current behaviour)');
+select pg_temp.known_issue('B-16', $q$
+select pg_temp.expect_eq(
+    (select format('removable %s, code %s', t.__is_removable, t.__code)
+     from auth.update_tenant('audit05', pg_temp.ctx_bigint('sysadmin'), 'audit05-t4-ki', pg_temp.ctx_int('b_id')
+         , 'Audit05 Tenant B renamed', _code := 'audit05_b_new', _is_removable := false) t)
+    , 'removable f, code audit05_b_new', 'sysadmin (tenant 1 only) changes B''s is_removable and code')
+$q$, 'sysadmin (tenant 1 only) changes B''s is_removable and code');
+
+-- the known issue runs in a rolled-back subtransaction, so B is unchanged either way
 
 select pg_temp.expect_eq(
     (select format('removable %s, code %s', is_removable, code) from auth.tenant where tenant_id = pg_temp.ctx_int('b_id'))

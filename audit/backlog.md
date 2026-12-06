@@ -32,20 +32,19 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
   `auth.create_tenant` (`071_update_permissions_v2-24.sql`, initial owner) puts the owner id in
   `username` as well. Owner changes are also logged as `tenant_user_added` (11010) rather than an owner
   event. Found by `test_ownership` (only asserts `action`).
-- **B-02 Invalid group title reported as a missing group (to check).** In `test_ensure_functions/004`
-  the "invalid title" case gets 33011 "User group (group id: 0) does not exist". Either the test feeds
-  the wrong input or `auth.ensure_user_group_mappings` misreports a bad title. The converted test pins
-  33011, so whichever is fixed must update it.
-- **B-03 `auth.update_user_data` ignores `_tenant_id` (to check).** It always checks
-  `users.update_user_data` in tenant 1, while `auth.get_user_data` checks `users.get_data` in `_tenant_id`.
-  The tenant-1 check is probably the v2.9 "global user state" rule; then `_tenant_id` is dead and
-  `get_user_data` is the odd one out. Decide which is intended.
+- **B-02 Invalid group title reported as group id 0.** In `test_ensure_functions/004` the "invalid
+  title" case gets 33011 "User group (group id: 0) does not exist": `auth.ensure_user_group_mappings`
+  calls `error.raise_52171(0)` instead of naming the title (the test input is right). Known issue in 004.
+- **B-03 `auth.get_user_data` checks `users.get_data` in `_tenant_id`** (`020_functions_auth_user.sql:637`),
+  while `update_user_data` checks tenant 1. Under D-20 user data is global, so a tenant-B reader reads any
+  user, also one outside B. Fix: the permission in tenant 1, self free (`_tenant_id` of `update_user_data`
+  is then dead). Known issue in `test_user_data` 003.
 - **B-04 An expired token still validates once.** `auth.validate_token` (`025_functions_auth_token.sql:253`)
   checks only `token_state_code = 'valid'`, never `expires_at`; `unsecure.expire_tokens` runs at the end
   of `validate_token` / in `create_token`, i.e. after the lookup. A token past `expires_at` with no token
   call since passes validation. The lookup's user filter is a no-op (`(... = _target_user_id) or true`)
   and the `select into` has no `order by`; the 30003 wrong-user check after the lookup still catches it.
-  `test_tokens` "expired" sets the state by hand, so it never sees this.
+  Known issue in `test_tokens` 003 (through the API).
 - **B-06 `auth.update_outbound_api_key` journals updates that didn't happen.** For a missing or
   other-tenant id it updates nothing, returns no row and still writes 14002. Its return `select` doesn't
   filter `key_type = 'outbound'`, so an inbound key id returns that key unchanged
@@ -59,8 +58,12 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
 - **B-05 Duplicate global MFA policy fails on the raw constraint** (23505) instead of a domain error
   (`test_mfa_policy` 009).
 
-Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as current behaviour with a
-`-- backlog B-NN` comment, so fixing it means updating that case. All verified by reading the function.
+Found by the user-1 / weak-test pass (2026-12-06). All verified by reading the function.
+
+**In the tests (debee 1.6):** a bug's case asserts the correct behaviour wrapped in
+`pg_temp.known_issue('B-NN', ...)`, so it shows as KNOWN ISSUE and fails once fixed (then drop the
+wrapper). Cases whose right outcome isn't defined yet (B-05, B-06 02000, B-21 codes: "to check"; B-07,
+B-23, B-24: "decision pending") still assert today's behaviour with a `-- backlog B-NN` comment.
 
 - ~~**B-09 Reads about a user don't check that the user belongs to the caller's tenant (cross-tenant
   read).**~~ Fixed in v2.27 (`074`, D-20). The permission was checked in the caller-supplied `_tenant_id`, the target user is never
@@ -126,6 +129,38 @@ Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as c
   grants them.
 - **B-24 Unlocking a group needs another permission than locking it (decide).** `unlock_user_group`
   (`070:1368`) checks `groups.update_group`, `lock_user_group` (`070:1335`) `groups.lock_group`.
+- **B-25 Resource grants and roles accept another tenant's group.** `auth.assign_resource_access`
+  (`035_functions_resource_access.sql:841`) and `auth.assign_resource_role`
+  (`044_functions_resource_roles.sql:242`) don't check that `_user_group_id` is in `_tenant_id`
+  (`deny_resource_access` does, 33011). Tenant B's admin stores a grant for tenant A's group, and since
+  the group branch of `auth.tenant_memberships` (`070`) doesn't match the grant's tenant, that turns the
+  members of a tenant-A picker group into tenant-A members. `test_resource_access` 012,
+  `test_resource_roles` 008.
+- **B-26 `auth.get_resource_role_assignments` takes no `_resource_path`** (`044:814`) and doesn't validate
+  the identifier: it can't list one path's roles, and the empty id of a path type returns every path role
+  assignment of that type in the tenant (`get_resource_grants` raises 35010 there).
+  `test_resource_access_path` 011.
+- **B-27 `auth.create_resource_role` on an existing code adds the new flags** (`062:636`, `:687-692`)
+  while keeping the old title and type: a second "create" silently widens a role used in every tenant.
+  `test_resource_roles`. (Also noted: `delete_resource_role` on a role with assignments cascades them
+  away in every tenant, returns 1; tested as is.)
+- **B-30 An invitation from tenant B adds the invitee to a tenant-A group.**
+  `unsecure.validate_invitation_permissions_held` (`069_update_permissions_v2-22.sql:215`) checks only
+  what the group grants (a group granting nothing passes), and `add_group_member` in
+  `unsecure.execute_database_action` (`072_update_permissions_v2-25.sql:1240`) never checks the group's
+  tenant. Action steps do (`validate_user_group_access`, `072:467`). Known issue in `test_invitation` 010.
+- **B-35 Token functions check `tokens.*` in the caller's tenant.** `auth.create_token`,
+  `validate_token`, `set_token_as_used`, `set_token_as_failed` (`025_functions_auth_token.sql:27, :105,
+  :184, :262`); tokens are global, so a tenant-B service passing `_tenant_id := B` creates, validates and
+  spends password-reset tokens of any user. Should be tenant 1 (D-20). `test_tokens` 002.
+- **B-36 `auth.get_user_by_email_for_authentication` checks `authentication.get_data` in `_tenant_id`**
+  (`053_update_permissions_v2-6.sql:432`): a tenant-B caller gets any user's password hash and salt.
+  v2.27 moved the login attempt to tenant 1 but not this lookup. `test_auto_lockout` 004.
+- **B-37 `auth.set_token_as_failed` journals the caller's id as `username`** in 15004 (`025:217`); the
+  other token events log the token owner's username. `test_tokens` 001.
+- **B-38 Used tokens can be failed (and failed ones used).** `set_token_as_used` / `set_token_as_failed`
+  update by uid and token without a state filter (`025:122, :201`), so failing a used token turns it into
+  `validation_failed`. `test_tokens` 001.
 - Open question, no number: `unsecure.check_user_blacklist` matches an oid across all providers but a
   uid per provider (`test_user_blacklist` asserts it).
 
@@ -144,19 +179,19 @@ Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as c
 - ~~**G-06 No denied caller for the blacklist**~~ Done. (`create_blacklist_user`, `delete_blacklist_user`,
   `search_blacklist`): no user without the permission, none holding it only outside tenant 1. Deleting
   a blacklist id that doesn't exist and oid matching per provider are untested too.
-- **G-07 "In tenant 1" is not tested** for `update_user_data` (`test_user_data`; `ensure_user_info` done): the denied caller has no permissions at all, never the
+- ~~**G-07 "In tenant 1" is not tested**~~ Done. for `update_user_data` (`test_user_data`; `ensure_user_info` done): the denied caller has no permissions at all, never the
   permission in another tenant only.
-- **G-08 `get_user_data` success path** (a user with `users.get_data` reading someone else) and the
+- ~~**G-08 `get_user_data` success path**~~ Done (setter in `test_audit_and_user_ops`). (a user with `users.get_data` reading someone else) and the
   setter of the last selected tenant (tests set the column by `update`) are not tested.
 - ~~**G-09 `auth.has_permission` for a disabled or locked user**~~ Done. is never called
   (`test_disabled_locked_users` only tests `unsecure.recalculate_user_permissions`); nor what
   `enable_user` / `unlock_user` do to the cache.
-- **G-11 Tokens:** no caller without `tokens.*`, `set_token_as_failed_by_token` never called, the 15002
+- **G-11 Tokens:** (denied callers, `set_token_as_failed_by_token`, 15002 done; see B-35, B-37, B-38) no caller without `tokens.*`, `set_token_as_failed_by_token` never called, the 15002
   journal entry not checked, a duplicate token value for the same target user goes through silently
   (earlier token invalidated first) - intended?
 - **G-12 MFA:** (token reuse, recovery-code reuse, expired and wrong-type tokens done) the 5th MFA failure's `user_auto_locked` event and lock
   length are not checked (`test_audit_authentication` 8).
-- **G-13 Lockout:** "attempts while locked don't count" never checks `failed_login_count`; window edge and
+- ~~**G-13 Lockout:**~~ Done (window edge, 24h decay, counts while locked). "attempts while locked don't count" never checks `failed_login_count`; window edge and
   the 24h decay are not tested (`test_auto_lockout`); `update_sys_param` permission path is now tested.
 - **G-14 Groups:** (system group delete, hybrid/internal with real mappings and members done) a mapping still adding a user after v2.20 (`test_audit_default_groups`,
   whose "owner marks B Everyone default" block never runs since the column is gone).
@@ -164,11 +199,11 @@ Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as c
   `update_tenant_platform_access`, are not tested; the 32001 denials don't check that nothing changed.
 - **G-16 Group sync:** `groups.sync_members` held outside tenant 1 is never tried; "alice claims the user
   the sync created" checks only the outcome, not the user id.
-- **G-17 Resource access:** permission denials for assign/deny/revoke (paths included) are never tried -
+- ~~**G-17 Resource access:**~~ Done (B-25..B-27). permission denials for assign/deny/revoke (paths included) are never tried -
   every grant is made by a `system_admin`; `auth.delete_resource_role` only runs on a role without
   assignments (the cascade test deletes from `const.resource_role` directly); `test_audit_resource_access`
   inserts its fixtures into the tables, so only the read side is tested, and its one API deny runs as user 1.
-- **G-18 Invitations:** the inviter holds `system_admin` and `tenant_2` is never used, so permissions and
+- ~~**G-18 Invitations:**~~ Done (B-30). the inviter holds `system_admin` and `tenant_2` is never used, so permissions and
   cross-tenant scoping are untested; 005 "add_group_member condition evaluated" is always `skipped`; 003's
   "added to group" can't fail (the target joined in 001).
 - **G-19 Actions:** the disabled action is never checked on its own.
@@ -189,21 +224,16 @@ Done in the user-1 / weak-test pass (2026-12-06): the 23 suites listed here befo
 `pg_temp.new_admin` users holding exactly the permissions they need, with a caller without the permission
 and a tenant-B admin per function family, and every weak-test note was fixed (exact values, returned
 columns, correlation filters, no chains, no `on conflict` leftovers). User 1 stays only where a case tests
-the shortcut on purpose (commented) and in setup steps. Left:
-
-- `test_resource_access`, `test_resource_access_path`, `test_resource_roles`, `test_invitation` act as a
-  test user holding `system_admin` (see G-17, G-18).
-- `test_ensure_functions` 005-010 keep step-plus-check `do` blocks (no later case depends on them).
-- `test_audit_preprovisioning` 001: "nothing was created" after a failed `expect_raises` can't fail (the
-  call is rolled back anyway).
-- `test_identity_and_providers` still sets the last selected tenant by `update` (the setter itself is
-  tested in `test_audit_and_user_ops`).
-- Not looked at in this pass: `test_user_data`, `test_tokens`, `test_auto_lockout`.
+the shortcut on purpose (commented) and in setup steps. The leftovers (resource and invitation suites
+  on `system_admin`, `test_ensure_functions` 005-010 blocks, a can't-fail case in
+  `test_audit_preprovisioning`, the last selected tenant set by `update`, and `test_user_data` /
+  `test_tokens` / `test_auto_lockout`) were done in a second pass the same day.
 
 ## Test infrastructure
 
 - ~~**Shared fixture builders.**~~ `tests/shared/fixtures.sql` (`198a28b`).
-- **Test filters:** a bare term is a substring match and `test_xxx/` or `test_xxx[_]` match nothing; to
-  run one suite whose name is a prefix of another (`test_mfa`), use `test_mfa` plus `!test_mfa_policy`.
+- **Test filters:** a term that is the exact name of a suite selects only that suite (`test_mfa` doesn't
+  run `test_mfa_policy`); other terms are substring matches, `test_xxx/` or `test_xxx[_]` match nothing.
+  Use groups (`@resources`) to run families.
 - **Parallel runs on one database can deadlock** (seen twice while converting suites with parallel
   agents). Normal `runTests` is sequential; only matters for parallel tooling.

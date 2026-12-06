@@ -7,7 +7,7 @@ select pg_temp.ctx_set('share_before',
 
 do $$
 begin
-    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('admin'), 'test-redef-1b',
+    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('role_admin'), 'test-redef-1b',
         'asset_reader', array['read', 'share']);
 end $$;
 
@@ -22,7 +22,7 @@ select pg_temp.expect_eq(
 -- ============================================================================
 do $$
 begin
-    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('admin'), 'test-redef-2a',
+    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('role_admin'), 'test-redef-2a',
         'asset_reader', array['read']);
 end $$;
 
@@ -56,7 +56,7 @@ select pg_temp.ctx_set('share_before',
 
 do $$
 begin
-    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('admin'), 'test-redef-4b',
+    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('role_admin'), 'test-redef-4b',
         'asset_editor', array['read', 'write', 'delete', 'export', 'share']);
 end $$;
 
@@ -69,6 +69,6 @@ select pg_temp.expect_eq(
 -- asset_editor back to its original flags
 do $$
 begin
-    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('admin'), 'test-redef-4d',
+    perform auth.ensure_resource_role_flags('test', pg_temp.ctx_bigint('role_admin'), 'test-redef-4d',
         'asset_editor', array['read', 'write', 'delete', 'export']);
 end $$;

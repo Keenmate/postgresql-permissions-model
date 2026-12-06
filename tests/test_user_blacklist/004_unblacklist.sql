@@ -10,8 +10,8 @@ select pg_temp.expect_raises('select * from auth.delete_blacklist_user(''t'', {a
 select pg_temp.expect_true(auth.is_blacklisted(_username := 'blacklisted_user@test.com')
     , 'username still blacklisted after the denied calls');
 
--- backlog B-21: a missing blacklist id raises 33018, the code of "username is blacklisted", with a raw
--- message; expected: a dedicated not-found code
+-- backlog B-21 (to check): a missing blacklist id raises 33018, the code of "username is blacklisted",
+-- with a raw message; no dedicated not-found code is specified yet, so this pins the current code
 select pg_temp.expect_raises('select * from auth.delete_blacklist_user(''t'', {admin}, ''bl-del-x'', -1)'
     , '33018', 'removing a blacklist entry that does not exist (current code)');
 

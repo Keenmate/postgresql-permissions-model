@@ -1,4 +1,4 @@
 {
   "name": "Path-based Resource Access Suite",
-  "description": "Tests for ltree path-based resource inheritance: grants cascade to descendants, denies override, path/id coexistence, tenant isolation, role paths"
+  "description": "Tests for ltree path-based resource inheritance: grants cascade to descendants, denies override, path/id coexistence, tenant isolation, role paths, permission denials on paths (no permission, tenant-B admin)"
 }

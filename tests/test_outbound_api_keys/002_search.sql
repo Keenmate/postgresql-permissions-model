@@ -137,12 +137,14 @@ select pg_temp.expect_eq(
     , 'oaksvc_upper'
     , 'service_code stored as lowercase');
 
--- backlog B-06 (to check): the journal should carry the stored (lowercased) service code
+-- backlog B-06: the create journal carries the raw service code, not the stored (lowercased) one
+select pg_temp.known_issue('B-06', $q$
 select pg_temp.expect_eq(
     (select j.data_payload ->> 'service_code'
      from public.journal j
      where j.event_id = 14001
        and j.correlation_id = 'oak-corr-case'
        and (j.keys ->> 'api_key')::int = pg_temp.ctx_int('key_upper'))
-    , 'OAKSVC_UPPER'
-    , 'create journal carries the raw service code (current behaviour)');
+    , 'oaksvc_upper'
+    , 'create journal carries the stored (lowercased) service code')
+$q$, 'create journal carries the stored (lowercased) service code');

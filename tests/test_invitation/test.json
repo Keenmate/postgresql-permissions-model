@@ -1,4 +1,4 @@
 {
   "name": "Invitation System Integration Test Suite",
-  "description": "Tests invitation lifecycle: create, accept, reject, revoke, template-based creation, phase processing, condition evaluation, payload schema resolution, backend action success/failure reporting"
+  "description": "Tests invitation lifecycle in a fresh tenant with callers holding exactly the invitation permissions: create, accept, reject, revoke, template-based creation, phase processing, condition evaluation (skipped and executed), payload schema resolution, backend action success/failure reporting; callers without the permission and a tenant-B admin are refused (32001 / 34002 / 39001 / 39006)"
 }

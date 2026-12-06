@@ -1,4 +1,4 @@
 {
   "name": "Auto-Lockout",
-  "description": "Temporary auto-lockout after repeated login failures (v2.6): sys_param config, threshold, events, window expiry, two-step email login outcomes. Calls run as svc_authenticator."
+  "description": "Temporary auto-lockout after repeated login failures (v2.6): sys_params, threshold, attempts while locked, window edge, escalation and cap, 24h decay, two-step email login outcomes, permissions in tenant 1 (D-20). Calls run as a caller holding exactly the login permissions in tenant 1."
 }

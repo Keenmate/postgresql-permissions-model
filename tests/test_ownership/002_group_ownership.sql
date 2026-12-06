@@ -49,16 +49,18 @@ select pg_temp.expect_eq(auth.has_owner(pg_temp.ctx_int('g'), pg_temp.ctx_int('a
 
 -- ============================================================================
 -- create_owner journals event 11010 for the group owner
--- backlog B-01: username / tenant_title should be names, not ids
+-- backlog B-01: username / tenant_title carry ids instead of names
 -- ============================================================================
+select pg_temp.known_issue('B-01', $q$
 select pg_temp.expect_eq(
     (select jsonb_build_object('count', count(*), 'tenant_id', max(j.tenant_id), 'payload', jsonb_agg(j.data_payload))
      from public.journal j
      where j.event_id = 11010 and j.created_by = 'test_own' and j.correlation_id = 'own-corr-4')
     , jsonb_build_object('count', 1, 'tenant_id', pg_temp.ctx_int('a')
-        , 'payload', jsonb_build_array(jsonb_build_object('username', pg_temp.ctx_get('user_id')
-            , 'tenant_title', pg_temp.ctx_get('a'), 'user_group_id', pg_temp.ctx_int('g'), 'action', 'owner_added')))
-    , 'group owner journal (ids in name fields, B-01)');
+        , 'payload', jsonb_build_array(jsonb_build_object('username', (select u.username from auth.user_info u where u.user_id = pg_temp.ctx_bigint('user_id'))
+            , 'tenant_title', (select t.title from auth.tenant t where t.tenant_id = pg_temp.ctx_int('a')), 'user_group_id', pg_temp.ctx_int('g'), 'action', 'owner_added')))
+    , 'group owner journal carries the user name and tenant title')
+$q$, 'group owner journal carries the user name and tenant title');
 
 -- ============================================================================
 -- delete_owner (group): a caller without the permission and tenant B's admin are rejected

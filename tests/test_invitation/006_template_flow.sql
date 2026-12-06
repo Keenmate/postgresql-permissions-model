@@ -5,7 +5,7 @@ do $$
 begin
     perform pg_temp.ctx_set('tmpl',
         (select t.__template_id
-         from auth.create_invitation_template('test_inv', pg_temp.ctx_bigint('inviter'), 'inv-corr-tmpl-1', 1
+         from auth.create_invitation_template('test_inv', pg_temp.ctx_bigint('inviter'), 'inv-corr-tmpl-1', pg_temp.ctx_int('a')
              , 'sms_group_invite', 'SMS Group Invitation'
              , _description := 'Invite user to a group via SMS'
              , _default_message := 'You have been invited!'
@@ -19,10 +19,18 @@ begin
              ]'::jsonb) t));
 end $$;
 
-select pg_temp.expect_true(pg_temp.ctx_get('tmpl') <> '', 'Template created');
+select pg_temp.expect_eq(
+    (select jsonb_build_object('tenant', tenant_id, 'code', code, 'title', title, 'message', default_message, 'active', is_active)
+     from auth.invitation_template where template_id = pg_temp.ctx_int('tmpl'))
+    , jsonb_build_object('tenant', pg_temp.ctx_int('a'), 'code', 'sms_group_invite', 'title', 'SMS Group Invitation'
+                       , 'message', 'You have been invited!', 'active', true)
+    , 'Template created in tenant A');
 
-select pg_temp.expect_count('select 1 from auth.invitation_template_action where template_id = {tmpl}'
-    , 4, '4 template actions created');
+select pg_temp.expect_eq(
+    (select string_agg(phase_code || ':' || sequence || ':' || action_type_code, ', ' order by phase_code, sequence)
+     from auth.invitation_template_action where template_id = pg_temp.ctx_int('tmpl'))
+    , 'on_accept:0:add_tenant_user, on_accept:1:add_group_member, on_create:0:send_sms_invite, on_reject:0:notify_inviter'
+    , '4 template actions created');
 
 -- invitation from the template with a dynamic payload (group id)
 do $$
@@ -30,7 +38,7 @@ declare
     __r record;
 begin
     select ci.__invitation_id, ci.__on_create_actions
-    from auth.create_invitation_from_template('svc_app', pg_temp.ctx_bigint('inviter'), 'inv-corr-tmpl-2', 1
+    from auth.create_invitation_from_template('svc_app', pg_temp.ctx_bigint('inviter'), 'inv-corr-tmpl-2', pg_temp.ctx_int('a')
         , 'sms_group_invite', '+420555666777'
         , _message := 'Custom message overrides default'
         , _payload_overrides := jsonb_build_object('user_group_id', pg_temp.ctx_int('group'))) ci
@@ -40,10 +48,9 @@ begin
     perform pg_temp.ctx_set('tmpl_on_create', __r.__on_create_actions);
 end $$;
 
-select pg_temp.expect_true(pg_temp.ctx_get('tmpl_inv') <> '', 'Invitation created from template');
-
-select pg_temp.expect_eq((select template_code from auth.invitation where invitation_id = pg_temp.ctx_bigint('tmpl_inv'))
-    , 'sms_group_invite', 'template_code stored on invitation');
+select pg_temp.expect_eq(
+    (select tenant_id || ':' || template_code || ':' || status_code from auth.invitation where invitation_id = pg_temp.ctx_bigint('tmpl_inv'))
+    , pg_temp.ctx_get('a') || ':sms_group_invite:pending', 'Invitation created from template in tenant A, template_code stored');
 
 select pg_temp.expect_eq((select message from auth.invitation where invitation_id = pg_temp.ctx_bigint('tmpl_inv'))
     , 'Custom message overrides default', 'Custom message overrode template default');

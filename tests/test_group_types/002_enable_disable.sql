@@ -107,8 +107,8 @@ select pg_temp.expect_raises('select auth.create_user_group_member(''gt_test'', 
 select pg_temp.expect_raises('select auth.unlock_user_group(''gt_test'', {reader}, ''gt-unlock-d'', {group3}, {a})'
     , '32001', 'unlock_user_group without groups.update_group');
 
--- backlog B-24: unlock_user_group checks groups.update_group while lock_user_group checks
--- groups.lock_group, so a user who may lock a group can't unlock it; unlock should need groups.lock_group
+-- backlog B-24 (decision pending): unlock_user_group checks groups.update_group while lock_user_group
+-- checks groups.lock_group, so a user who may lock a group can't unlock it
 select pg_temp.expect_raises('select auth.unlock_user_group(''gt_test'', {locker}, ''gt-unlock-l'', {group3}, {a})'
     , '32001', 'unlock_user_group by a user holding only groups.lock_group (current: denied)');
 

@@ -1,19 +1,13 @@
--- admin with system_admin (all token permissions), target user the tokens are created for
+-- svc: a token service holding exactly the three token permissions in tenant 1; svc_b the same only in
+-- tenant B; validator only tokens.validate_token; nobody no permissions. target / other own the tokens.
 do $$
 declare
-    __admin_id  bigint;
-    __target_id bigint;
+    __b int := pg_temp.new_tenant('b');
 begin
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('tok_test', 'tok_test', 'Token Admin', 'tok_test_admin', 'tok_test_admin', 'tok_test_admin', 'tok_test_admin@test.com', true)
-    returning user_id into __admin_id;
-
-    perform unsecure.assign_permission_as_system(null::integer, __admin_id, 'system_admin');
-
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('tok_test', 'tok_test', 'Token Target', 'tok_test_target', 'tok_test_target', 'tok_test_target', 'tok_test_target@test.com', true)
-    returning user_id into __target_id;
-
-    perform pg_temp.ctx_set('admin', __admin_id);
-    perform pg_temp.ctx_set('target', __target_id);
+    perform pg_temp.new_admin('svc', 1, array['tokens.create_token', 'tokens.validate_token', 'tokens.set_as_used']);
+    perform pg_temp.new_admin('svc_b', __b, array['tokens.create_token', 'tokens.validate_token', 'tokens.set_as_used']);
+    perform pg_temp.new_admin('validator', 1, array['tokens.validate_token']);
+    perform pg_temp.new_user('nobody');
+    perform pg_temp.new_user('target');
+    perform pg_temp.new_user('other');
 end $$;

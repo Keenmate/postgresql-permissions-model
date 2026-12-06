@@ -60,10 +60,9 @@ begin
     values ('test', 'test', 'RA Temp Tenant User', 'ra_temp_tenant_user', 'ra_temp_tenant_user@test.com', 'ra_temp_tenant_user@test.com', 'ra_temp_tenant_user@test.com', true)
     returning user_id into __temp_user_id;
 
-    -- system_admin perm set in the temp tenant (only exists in tenant 1 by default)
-    perform unsecure.create_perm_set_as_system('System admin', true, _is_assignable := true
-        , _permissions := array ['resources'], _tenant_id := __temp_tenant_id);
-    perform unsecure.assign_permission_as_system(null::integer, pg_temp.ctx_bigint('user_1'), 'system_admin', _tenant_id := __temp_tenant_id);
+    -- user_1 may grant in the temp tenant too
+    perform pg_temp.new_perm_set('tmp_granter', __temp_tenant_id, array ['resources.grant_access']);
+    perform pg_temp.grant_user(pg_temp.ctx_bigint('user_1'), __temp_tenant_id, 'tmp_granter');
 
     perform auth.assign_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-corr-cascade-3a', 'document', '{"id": 4003}'::jsonb
         , _target_user_id := __temp_user_id, _access_flags := array ['read'], _tenant_id := __temp_tenant_id);
@@ -97,7 +96,7 @@ begin
     values ('test', 'test', 'RA Temp Granter', 'ra_temp_granter', 'ra_temp_granter@test.com', 'ra_temp_granter@test.com', 'ra_temp_granter@test.com', true)
     returning user_id into __temp_granter_id;
 
-    perform unsecure.assign_permission_as_system(null::integer, __temp_granter_id, 'system_admin');
+    perform pg_temp.grant_user(__temp_granter_id, 1, 'granter_ps');  -- resources.grant_access only
 
     perform auth.assign_resource_access('test', __temp_granter_id, 'test-corr-cascade-4a', 'document', '{"id": 4004}'::jsonb
         , _target_user_id := pg_temp.ctx_bigint('user_2'), _access_flags := array ['read']);

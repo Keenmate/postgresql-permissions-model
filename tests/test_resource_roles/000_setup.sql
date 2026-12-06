@@ -1,51 +1,33 @@
 -- ============================================================================
--- SETUP: test users, groups, a second tenant, resource types and roles
---   admin (test user 1 with system_admin, not user 1) is the acting user
+-- SETUP: callers, users, groups, a second tenant, resource types and roles
+--   admin      - resources.grant_access / deny_access / revoke_access / get_grants in
+--                tenant 1, nothing else (not user 1); assigns roles and access
+--   role_admin - resources.create_resource_type in tenant 1 (global role CRUD, 001)
+--   admin_b    - every resources.* permission, but only in tenant_2 (006, 008)
+--   user_2 is in the editors group (group_1), user_3 in the viewers group (group_2);
+--   neither holds a permission, so user_3 is also the "caller without the permission"
 --
--- context keys: admin, user_2, user_3, group_1, group_2, tenant_2, role_1 (001),
---               assign_user, assign_group, revoked (002), share_before (005)
+-- context keys: admin, role_admin, admin_b, user_2, user_3, group_1, group_2, tenant_2,
+--               role_1 (001), assign_user, assign_group, revoked (002), share_before (005)
 -- ============================================================================
 do $$
 declare
-    __user_id_1   bigint;
-    __user_id_2   bigint;
-    __user_id_3   bigint;
-    __group_id_1  integer;
-    __group_id_2  integer;
-    __tenant_id_2 integer;
+    __tenant_2 integer := pg_temp.new_tenant('tenant_2');
+    __user_2   bigint  := pg_temp.new_user('user_2');
+    __user_3   bigint  := pg_temp.new_user('user_3');
+    __group_1  integer := pg_temp.new_group('group_1', 1);  -- (simulating Entra editors)
+    __group_2  integer := pg_temp.new_group('group_2', 1);  -- (simulating Entra viewers)
 begin
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('test', 'test', 'RR Test User 1', 'rr_test_user_1', 'rr_test_user_1@test.com', 'rr_test_user_1@test.com', 'rr_test_user_1@test.com', true)
-    returning user_id into __user_id_1;
-
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('test', 'test', 'RR Test User 2', 'rr_test_user_2', 'rr_test_user_2@test.com', 'rr_test_user_2@test.com', 'rr_test_user_2@test.com', true)
-    returning user_id into __user_id_2;
-
-    insert into auth.user_info (created_by, updated_by, display_name, code, username, original_username, email, can_login)
-    values ('test', 'test', 'RR Test User 3', 'rr_test_user_3', 'rr_test_user_3@test.com', 'rr_test_user_3@test.com', 'rr_test_user_3@test.com', true)
-    returning user_id into __user_id_3;
-
-    -- test groups (simulating Entra groups)
-    insert into auth.user_group (created_by, updated_by, tenant_id, title, code, is_active, is_assignable)
-    values ('test', 'test', 1, 'RR Test Entra Editors', 'rr_test_entra_editors', true, true)
-    returning user_group_id into __group_id_1;
-
-    insert into auth.user_group (created_by, updated_by, tenant_id, title, code, is_active, is_assignable)
-    values ('test', 'test', 1, 'RR Test Entra Viewers', 'rr_test_entra_viewers', true, true)
-    returning user_group_id into __group_id_2;
+    perform pg_temp.new_admin('admin', 1
+        , array ['resources.grant_access', 'resources.deny_access', 'resources.revoke_access', 'resources.get_grants']);
+    perform pg_temp.new_admin('role_admin', 1, array ['resources.create_resource_type']);
+    perform pg_temp.new_admin('admin_b', __tenant_2
+        , array ['resources.grant_access', 'resources.deny_access', 'resources.revoke_access', 'resources.get_grants'
+               , 'resources.create_resource_type']);
 
     -- user 2 in editors, user 3 in viewers
-    insert into auth.user_group_member (created_by, user_group_id, user_id, member_type_code)
-    values ('test', __group_id_1, __user_id_2, 'manual');
-
-    insert into auth.user_group_member (created_by, user_group_id, user_id, member_type_code)
-    values ('test', __group_id_2, __user_id_3, 'manual');
-
-    -- second tenant for isolation tests
-    insert into auth.tenant (created_by, updated_by, title, code)
-    values ('test', 'test', 'RR Test Tenant 2', 'rr_test_tenant_2')
-    returning tenant_id into __tenant_id_2;
+    perform pg_temp.add_member(__group_1, __user_2, 1);
+    perform pg_temp.add_member(__group_2, __user_3, 1);
 
     -- resource types
     insert into const.resource_type (code, source, path, key_schema)
@@ -62,9 +44,6 @@ begin
 
     perform unsecure.ensure_resource_access_partition('asset');
 
-    -- system admin for test user 1 (the acting user, ctx 'admin')
-    perform unsecure.assign_permission_as_system(null::integer, __user_id_1, 'system_admin');
-
     -- resource roles
     insert into const.resource_role (code, resource_type, source) values
         ('asset_reader', 'asset', 'test_roles'),
@@ -78,11 +57,4 @@ begin
         ('asset_editor', 'delete'),
         ('asset_editor', 'export'),
         ('asset_file_viewer', 'read');
-
-    perform pg_temp.ctx_set('admin', __user_id_1);
-    perform pg_temp.ctx_set('user_2', __user_id_2);
-    perform pg_temp.ctx_set('user_3', __user_id_3);
-    perform pg_temp.ctx_set('group_1', __group_id_1);
-    perform pg_temp.ctx_set('group_2', __group_id_2);
-    perform pg_temp.ctx_set('tenant_2', __tenant_id_2);
 end $$;

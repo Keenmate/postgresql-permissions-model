@@ -43,8 +43,8 @@ select pg_temp.expect_raises('select public.delete_event_category(''test_ecm'', 
 
 -- ============================================================================
 -- Cannot delete an event code still referenced by journal entries (003 wrote two)
--- backlog B-21: should be refused with a project error code; it fails on the raw
--- journal foreign key (23503)
+-- backlog B-21 (to check): fails on the raw journal foreign key (23503) instead of a project
+-- error code; no code is specified yet, so this pins the current behaviour
 -- ============================================================================
 select pg_temp.expect_raises('select public.delete_event_code(''test_ecm'', {ecm_admin}, ''test-corr'', 90001)'
     , '23503', 'event code used by the journal cannot be deleted (raw 23503, should be a 31xxx code)');

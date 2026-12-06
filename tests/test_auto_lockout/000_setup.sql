@@ -1,28 +1,20 @@
 -- ============================================================================
--- SETUP: Create test user with email identity for auto-lockout tests
+-- user with an email identity (hash 'fakehash'); auth_svc holds exactly the two login permissions in
+-- tenant 1 (login attempts change global lockout state, D-20), auth_b the same only in tenant B,
+-- nobody no permissions
 -- ============================================================================
 do $$
 declare
-    __test_user_id bigint;
+    __b    int    := pg_temp.new_tenant('b');
+    __user bigint := pg_temp.new_user('user', 'autolock@test.com');
 begin
-    insert into auth.user_info (created_by, updated_by, username, original_username, email, display_name, user_type_code, is_active, is_locked, can_login)
-    values ('test', 'test', 'test_autolock_user', 'test_autolock_user', 'autolock@test.com', 'Test AutoLock User', 'normal', true, false, true)
-    returning user_id into __test_user_id;
-
     insert into auth.user_identity (created_by, updated_by, provider_code, user_id, uid, provider_oid, is_active, password_hash, password_salt)
-    values ('test', 'test', 'email', __test_user_id, 'autolock@test.com', 'autolock@test.com', true, 'fakehash', 'fakesalt');
+    values ('test', 'test', 'email', __user, 'autolock@test.com', 'autolock@test.com', true, 'fakehash', 'fakesalt');
 
-    perform pg_temp.ctx_set('user', __test_user_id);
-    -- login functions are called by the authenticator service, not user 1
-    perform pg_temp.ctx_set('auth_svc', (select user_id from auth.user_info where username = 'svc_authenticator'));
+    perform pg_temp.new_admin('auth_svc', 1, array['authentication.create_user_login_attempt', 'authentication.get_data']);
+    perform pg_temp.new_admin('auth_b', __b, array['authentication.create_user_login_attempt', 'authentication.get_data']);
+    perform pg_temp.new_user('nobody');
 end $$;
-
-select pg_temp.expect_eq(
-    (select string_agg(full_code::text, ',' order by full_code::text)
-     from auth.permission
-     where full_code::text in ('authentication', 'authentication.get_data', 'authentication.create_user_login_attempt'))
-    , 'authentication,authentication.create_user_login_attempt,authentication.get_data'
-    , 'All required permissions exist');
 
 select pg_temp.expect_eq(
     (select string_agg(code, ',' order by code)
