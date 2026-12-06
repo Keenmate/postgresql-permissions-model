@@ -45,7 +45,7 @@
       "test_identity_user_data",
       "test_user_data",
       "test_user_blacklist",
-      "test_service_user_info.sql",
+      "test_service_user_info",
       "test_audit_registration",
       "test_audit_global_user_state",
       "test_audit_preprovisioning",

@@ -1,68 +1,53 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- a successful email login (step 1 read, step 2 create_user_login_attempt)
+--   fires exactly one user_logged_in event, from step 2
+-- ============================================================================
+do $$
+declare
+    __user_id  bigint;
+    __event_id integer;
+    __corr_id  text := 'login-test-' || gen_random_uuid()::text;
+begin
+    select r.__user_id into __user_id
+    from auth.get_user_by_email_for_authentication(1, __corr_id, 'regtest_user1@test.com') r;
+
+    perform pg_temp.assert_eq(
+        (select count(*) from auth.user_event where event_type_code = 'user_logged_in' and correlation_id = __corr_id)
+        , 0::bigint, 'step 1 must not log user_logged_in');
+
+    select a.__event_id into __event_id
+    from auth.create_user_login_attempt('reg_test', 1, __corr_id, 'email', 'regtest_user1@test.com', __user_id, true) a;
+
+    perform pg_temp.expect_eq(
+        jsonb_build_object('event_id', __event_id
+            , 'logged_in_events', (select count(*)
+                                   from auth.user_event
+                                   where event_type_code = 'user_logged_in'
+                                     and target_user_id = __user_id
+                                     and correlation_id = __corr_id))
+        , '{"event_id": 10010, "logged_in_events": 1}'::jsonb
+        , 'user_logged_in event created by create_user_login_attempt');
+end $$;
 
 -- ============================================================================
--- TEST 7: a successful email login (step 1 read, step 2 create_user_login_attempt)
---         fires exactly one user_logged_in event, from step 2
+-- Login passes request_context to success event
 -- ============================================================================
-DO $$
-DECLARE
-    __result record;
-    __attempt record;
-    __event_count int;
-    __corr_id text := 'login-test-' || gen_random_uuid()::text;
-BEGIN
-    RAISE NOTICE 'TEST 7: email login fires user_logged_in on success';
-
-    SELECT * INTO __result
-    FROM auth.get_user_by_email_for_authentication(1, __corr_id, 'regtest_user1@test.com');
-
-    SELECT count(*) INTO __event_count
-    FROM auth.user_event
-    WHERE event_type_code = 'user_logged_in'
-      AND correlation_id = __corr_id;
-    IF __event_count <> 0 THEN
-        RAISE EXCEPTION '  FAIL: step 1 must not log user_logged_in, found %', __event_count;
-    END IF;
-
-    SELECT * INTO __attempt
-    FROM auth.create_user_login_attempt('reg_test', 1, __corr_id, 'email', 'regtest_user1@test.com', __result.__user_id, true);
-
-    SELECT count(*) INTO __event_count
-    FROM auth.user_event
-    WHERE event_type_code = 'user_logged_in'
-      AND target_user_id = __result.__user_id
-      AND correlation_id = __corr_id;
-
-    IF __attempt.__event_id = 10010 AND __event_count = 1 THEN
-        RAISE NOTICE '  PASS: user_logged_in event created by create_user_login_attempt';
-    ELSE
-        RAISE EXCEPTION '  FAIL: outcome %, user_logged_in events %', __attempt.__event_id, __event_count;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 8: Login passes request_context to success event
--- ============================================================================
-DO $$
-DECLARE
-    __ctx jsonb;
+do $$
+declare
+    __ctx     jsonb;
     __corr_id text := 'login-meta-' || gen_random_uuid()::text;
-BEGIN
-    RAISE NOTICE 'TEST 8: login passes request_context to user_logged_in event';
-
-    PERFORM auth.create_user_login_attempt('reg_test', 1, __corr_id, 'email', 'regtest_user1@test.com'
-        , current_setting('test.reg_user1_id')::bigint, true,
+begin
+    perform auth.create_user_login_attempt('reg_test', 1, __corr_id, 'email', 'regtest_user1@test.com'
+        , pg_temp.ctx_bigint('reg_user1'), true,
         _request_context := '{"ip_address": "10.0.0.1", "user_agent": "LoginAgent/2.0", "origin": "https://app.test.com"}'::jsonb);
 
-    SELECT ue.request_context
-    INTO __ctx
-    FROM auth.user_event ue
-    WHERE event_type_code = 'user_logged_in'
-      AND correlation_id = __corr_id;
+    select ue.request_context into __ctx
+    from auth.user_event ue
+    where event_type_code = 'user_logged_in'
+      and correlation_id = __corr_id;
 
-    IF __ctx->>'ip_address' = '10.0.0.1' AND __ctx->>'user_agent' = 'LoginAgent/2.0' AND __ctx->>'origin' = 'https://app.test.com' THEN
-        RAISE NOTICE '  PASS: request_context=%', __ctx;
-    ELSE
-        RAISE EXCEPTION '  FAIL: request_context=%', __ctx;
-    END IF;
-END $$;
+    perform pg_temp.expect_eq(
+        jsonb_build_object('ip_address', __ctx->>'ip_address', 'user_agent', __ctx->>'user_agent', 'origin', __ctx->>'origin')
+        , '{"ip_address": "10.0.0.1", "user_agent": "LoginAgent/2.0", "origin": "https://app.test.com"}'::jsonb
+        , 'login passes request_context to the user_logged_in event');
+end $$;

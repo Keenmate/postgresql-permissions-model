@@ -4,7 +4,7 @@ Open items not yet scheduled into an update script or a test pass. Each item say
 Close an item by striking it through with the commit or version that fixed it.
 
 Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `5f188e7`, `bd2d5b3`,
-`d121a3f`). That rework changed style only, so everything below is still as described.
+`d121a3f`; `@users` 2026-12-06). That rework changed style only, so everything below is still as described.
 
 ## Product bugs
 
@@ -18,6 +18,10 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
   the "invalid title" case gets 33011 "User group (group id: 0) does not exist". Either the test feeds
   the wrong input or `auth.ensure_user_group_mappings` misreports a bad title. The converted test pins
   33011, so whichever is fixed must update it.
+- **B-03 `auth.update_user_data` ignores `_tenant_id` (to check).** It always checks
+  `users.update_user_data` in tenant 1, while `auth.get_user_data` checks `users.get_data` in `_tenant_id`.
+  The tenant-1 check is probably the v2.9 "global user state" rule; then `_tenant_id` is dead and
+  `get_user_data` is the odd one out. Decide which is intended.
 
 ## Untested functions and paths
 
@@ -31,6 +35,20 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
   (`test_audit_tenant_templates`), never for a notification being sent.
 - **G-05 `ensure_*` idempotency** (`test_ensure_functions`) counts rows only; nothing checks that
   existing rows are left unchanged.
+- **G-06 No denied caller for the blacklist** (`create_blacklist_user`, `delete_blacklist_user`,
+  `search_blacklist`): no user without the permission, none holding it only outside tenant 1. Deleting
+  a blacklist id that doesn't exist and oid matching per provider are untested too.
+- **G-07 "In tenant 1" is not tested** for `ensure_user_info` (`test_audit_preprovisioning`) and
+  `update_user_data` (`test_user_data`): the denied caller has no permissions at all, never the
+  permission in another tenant only.
+- **G-08 `get_user_data` success path** (a user with `users.get_data` reading someone else) and the
+  setter of the last selected tenant (tests set the column by `update`) are not tested.
+- **G-09 `auth.has_permission` for a disabled or locked user** is never called
+  (`test_disabled_locked_users` only tests `unsecure.recalculate_user_permissions`); nor what
+  `enable_user` / `unlock_user` do to the cache.
+- **G-10 `test_audit_global_user_state` 002** only checks that the tenant-1 admin's and self-service
+  calls don't raise; apart from the delete, nothing confirms they took effect. The tenant-1 admin never
+  calls `verify_user_identity`, `update_user_preferences` or `disable_mfa`.
 
 ## Suites that call as user 1 (permission logic never runs)
 
@@ -45,6 +63,11 @@ only; switch the callers to a dedicated user with an explicit perm set and add a
 | `test_ensure_functions` | every `ensure_*` call |
 | `test_tenant_crud` | update_tenant, create/delete_tenant, group members, create_user_group, get_tenant_users/groups, create/delete_owner |
 | `test_ownership` | create_owner, delete_owner |
+| `test_identity_and_providers` | every call: identity disable/enable/verify, get_user_identity(_by_email), get_user_by_provider_oid, get_user_last_selected_tenant, get_providers |
+| `test_audit_and_user_ops` | create_user_event, get_user_audit_trail, get_security_events, search_user_events; `update_user_password` on another user (the only non-self password case) |
+| `test_disabled_locked_users` | disable/lock/enable/unlock_user (the test is about the cache, not the permission) |
+| `test_user_blacklist` | user creation (`register_user`, `ensure_user_info`, `create_user_info`, ...): a real caller might get a permission error before 33018 |
+| `test_service_user_info` | `create_service_user_info` (column mapping only; no case for a caller without permission) |
 | `test_tenant_soft_delete` | every call (delete/restore/purge only tested for state; denial is covered for a tenant-B admin in `test_audit_tenancy`) |
 
 ## Weak or misleading tests
@@ -76,6 +99,19 @@ only; switch the callers to a dedicated user with an explicit perm set and add a
   journaled operation is added).
 - `test_audit_cross_tenant`: "A's API key user has no permission assignment" passes trivially if the key
   user lookup returns null; "no MFA policy created globally" only looks at `created_by = 't'`.
+- `test_registration_login_events`: "NULL request_context stored as NULL" only calls step 1, which logs
+  no event, so it passes on a missing row; provider registration/login event checks have no correlation
+  filter (`>= 1`, `limit 1`, "count went up").
+- `test_identity_and_providers`: "get_providers filters by is_active" creates no inactive provider;
+  disable/enable only check the id is not null.
+- `test_identity_user_data`: the journal check uses `@>` (extra keys pass); "unchanged" checks the journal,
+  not the stored data.
+- `test_audit_and_user_ops`: `get_security_events` / `get_user_audit_trail` check `count > 0` (any existing
+  event passes); the last selected tenant is compared with the function's own result, not tenant 1.
+- `test_user_blacklist`: pagination/search/reason filter check `> 0` / `>= 1`; returned columns never checked.
+- `test_audit_preprovisioning`: rejected logins (Dan with another oid, Gina) check only the outcome code,
+  not that no identity or user was created; Ivy never logs in.
+- `test_disabled_locked_users`: "can recalculate after re-enable/unlock" checks only that nothing raises.
 - `test_cross_tenant_access`: get_perm_sets setup links an arbitrary permission (`limit 1`).
 
 ## Test infrastructure

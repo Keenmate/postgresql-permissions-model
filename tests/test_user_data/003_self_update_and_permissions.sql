@@ -1,119 +1,36 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- Self-update - no permission required (user_1 has no permissions)
+-- ============================================================================
+select pg_temp.expect_eq(
+    (select (u.__preferences ->> 'self_updated')::boolean
+     from auth.update_user_data('test', pg_temp.ctx_bigint('user_1'), 'test-perm-1', pg_temp.ctx_bigint('user_1')
+         , _preferences := '{"self_updated": true}'::jsonb) u)
+    , true, 'Self-update succeeded without permissions');
 
 -- ============================================================================
--- TEST 1: Self-update — no permission required
+-- Updating another user without permission - denied
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 1: Self-update — no permission required';
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
-
-    -- user_id_1 has NO permissions, but can update own data
-    SELECT * FROM auth.update_user_data('test', __user_id, 'test-perm-1', __user_id,
-        _preferences := '{"self_updated": true}'::jsonb)
-    INTO __result;
-
-    IF (__result.__preferences->>'self_updated')::boolean = true THEN
-        RAISE NOTICE '  PASS: Self-update succeeded without permissions';
-    ELSE
-        RAISE EXCEPTION '  FAIL: %', __result.__preferences;
-    END IF;
-END $$;
+select pg_temp.expect_raises('select * from auth.update_user_data(''test'', {user_1}, ''test-perm-2'', {user_2}, _settings := ''{"hacked": true}''::jsonb)'
+    , '32001', 'Permission denied as expected');
 
 -- ============================================================================
--- TEST 2: Updating another user — requires permission
+-- Admin updating another user - succeeds
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id_1 bigint;
-    __user_id_2 bigint;
-BEGIN
-    RAISE NOTICE 'TEST 2: Updating another user without permission — denied';
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id_1;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_2' INTO __user_id_2;
-
-    BEGIN
-        -- user_id_1 has no permissions, trying to update user_id_2
-        PERFORM auth.update_user_data('test', __user_id_1, 'test-perm-2', __user_id_2,
-            _settings := '{"hacked": true}'::jsonb);
-        RAISE EXCEPTION '  FAIL: Expected permission error but none was thrown';
-    EXCEPTION WHEN OTHERS THEN
-        IF SQLERRM LIKE '%does not have required permission%' OR SQLERRM LIKE '%permission%' THEN
-            RAISE NOTICE '  PASS: Permission denied as expected: %', SQLERRM;
-        ELSE
-            RAISE EXCEPTION '  FAIL: Wrong error: %', SQLERRM;
-        END IF;
-    END;
-END $$;
+select pg_temp.expect_eq(
+    (select (u.__custom_data ->> 'admin_set')::boolean
+     from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-perm-3', pg_temp.ctx_bigint('user_1')
+         , _custom_data := '{"admin_set": true}'::jsonb) u)
+    , true, 'Admin update succeeded');
 
 -- ============================================================================
--- TEST 3: Admin updating another user — succeeds
+-- get_user_data - self access is free
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 3: Admin updating another user — succeeds';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
-
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-perm-3', __user_id,
-        _custom_data := '{"admin_set": true}'::jsonb)
-    INTO __result;
-
-    IF (__result.__custom_data->>'admin_set')::boolean = true THEN
-        RAISE NOTICE '  PASS: Admin update succeeded';
-    ELSE
-        RAISE EXCEPTION '  FAIL: %', __result.__custom_data;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select g.__user_id from auth.get_user_data(pg_temp.ctx_bigint('user_1'), 'test-perm-4', pg_temp.ctx_bigint('user_1')) g)
+    , pg_temp.ctx_bigint('user_1'), 'Self-read succeeded');
 
 -- ============================================================================
--- TEST 4: get_user_data — self access is free
+-- get_user_data - reading another user requires permission
 -- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 4: get_user_data — self access is free';
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
-
-    SELECT * FROM auth.get_user_data(__user_id, 'test-perm-4', __user_id)
-    INTO __result;
-
-    IF __result.__user_id = __user_id THEN
-        RAISE NOTICE '  PASS: Self-read succeeded';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected own data, got %', __result;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 5: get_user_data — reading another user requires permission
--- ============================================================================
-DO $$
-DECLARE
-    __user_id_1 bigint;
-    __user_id_2 bigint;
-BEGIN
-    RAISE NOTICE 'TEST 5: get_user_data — reading another user requires permission';
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id_1;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_2' INTO __user_id_2;
-
-    BEGIN
-        PERFORM auth.get_user_data(__user_id_1, 'test-perm-5', __user_id_2);
-        RAISE EXCEPTION '  FAIL: Expected permission error but none was thrown';
-    EXCEPTION WHEN OTHERS THEN
-        IF SQLERRM LIKE '%does not have required permission%' OR SQLERRM LIKE '%permission%' THEN
-            RAISE NOTICE '  PASS: Permission denied as expected';
-        ELSE
-            RAISE EXCEPTION '  FAIL: Wrong error: %', SQLERRM;
-        END IF;
-    END;
-END $$;
+select pg_temp.expect_raises('select * from auth.get_user_data({user_1}, ''test-perm-5'', {user_2})'
+    , '32001', 'Permission denied as expected');

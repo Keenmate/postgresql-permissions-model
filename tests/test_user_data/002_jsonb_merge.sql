@@ -1,215 +1,116 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- each update stores its returned row in ctx 'r' in its own statement, so a failing check
+-- does not roll back the state the next cases build on
 
 -- ============================================================================
--- TEST 1: Settings — initial merge into empty object
+-- Settings - initial merge into empty object
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 1: Settings — initial merge into empty object';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-1'
+        , pg_temp.ctx_bigint('user_1'), _settings := '{"locale": "en", "timezone": "UTC"}'::jsonb) u));
+end $$;
 
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-1', __user_id,
-        _settings := '{"locale": "en", "timezone": "UTC"}'::jsonb)
-    INTO __result;
-
-    IF __result.__settings = '{"locale": "en", "timezone": "UTC"}'::jsonb THEN
-        RAISE NOTICE '  PASS: Settings merged: %', __result.__settings;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected {"locale":"en","timezone":"UTC"}, got %', __result.__settings;
-    END IF;
-END $$;
+select pg_temp.expect_eq(pg_temp.ctx_jsonb('r') -> '__settings', '{"locale": "en", "timezone": "UTC"}'::jsonb, 'Settings merged');
 
 -- ============================================================================
--- TEST 2: Settings — partial update preserves existing keys
+-- Settings - partial update preserves existing keys
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 2: Settings — partial update preserves existing keys';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-2'
+        , pg_temp.ctx_bigint('user_1'), _settings := '{"locale": "cs"}'::jsonb) u));
+end $$;
 
-    -- Change locale only, timezone should stay
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-2', __user_id,
-        _settings := '{"locale": "cs"}'::jsonb)
-    INTO __result;
-
-    IF __result.__settings->>'locale' = 'cs' AND __result.__settings->>'timezone' = 'UTC' THEN
-        RAISE NOTICE '  PASS: locale changed, timezone preserved: %', __result.__settings;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected locale=cs + timezone=UTC, got %', __result.__settings;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('locale', pg_temp.ctx_jsonb('r') -> '__settings' ->> 'locale'
+                     , 'timezone', pg_temp.ctx_jsonb('r') -> '__settings' ->> 'timezone')
+    , jsonb_build_object('locale', 'cs', 'timezone', 'UTC'), 'locale changed, timezone preserved');
 
 -- ============================================================================
--- TEST 3: Settings — add new key alongside existing
+-- Settings - add new key alongside existing
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-    __key_count integer;
-BEGIN
-    RAISE NOTICE 'TEST 3: Settings — add new key alongside existing';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-3'
+        , pg_temp.ctx_bigint('user_1'), _settings := '{"notifications": true}'::jsonb) u));
+end $$;
 
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-3', __user_id,
-        _settings := '{"notifications": true}'::jsonb)
-    INTO __result;
-
-    SELECT count(*) FROM jsonb_object_keys(__result.__settings) INTO __key_count;
-
-    IF __key_count = 3 AND (__result.__settings->>'notifications')::boolean = true THEN
-        RAISE NOTICE '  PASS: 3 keys total, notifications added: %', __result.__settings;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected 3 keys with notifications, got %', __result.__settings;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('keys', (select count(*) from jsonb_object_keys(pg_temp.ctx_jsonb('r') -> '__settings'))
+                     , 'notifications', (pg_temp.ctx_jsonb('r') -> '__settings' ->> 'notifications')::boolean)
+    , jsonb_build_object('keys', 3, 'notifications', true), '3 keys total, notifications added');
 
 -- ============================================================================
--- TEST 4: Remove key by passing null value
+-- Remove key by passing null value
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 4: Remove key by passing null value';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-4'
+        , pg_temp.ctx_bigint('user_1'), _settings := '{"timezone": null}'::jsonb) u));
+end $$;
 
-    -- Remove timezone key
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-4', __user_id,
-        _settings := '{"timezone": null}'::jsonb)
-    INTO __result;
-
-    IF NOT (__result.__settings ? 'timezone')
-       AND __result.__settings ? 'locale'
-       AND __result.__settings ? 'notifications' THEN
-        RAISE NOTICE '  PASS: timezone removed, others preserved: %', __result.__settings;
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected timezone gone, got %', __result.__settings;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('timezone', pg_temp.ctx_jsonb('r') -> '__settings' ? 'timezone'
+                     , 'locale', pg_temp.ctx_jsonb('r') -> '__settings' ? 'locale'
+                     , 'notifications', pg_temp.ctx_jsonb('r') -> '__settings' ? 'notifications')
+    , jsonb_build_object('timezone', false, 'locale', true, 'notifications', true), 'timezone removed, others preserved');
 
 -- ============================================================================
--- TEST 5: Preferences — independent from settings
+-- Preferences - independent from settings
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 5: Preferences — independent from settings';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-5'
+        , pg_temp.ctx_bigint('user_1'), _preferences := '{"theme": "dark", "sidebar_collapsed": true}'::jsonb) u));
+end $$;
 
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-5', __user_id,
-        _preferences := '{"theme": "dark", "sidebar_collapsed": true}'::jsonb)
-    INTO __result;
-
-    -- Settings should be unchanged, preferences updated
-    IF __result.__preferences->>'theme' = 'dark'
-       AND __result.__settings ? 'locale' THEN
-        RAISE NOTICE '  PASS: Preferences set without affecting settings';
-    ELSE
-        RAISE EXCEPTION '  FAIL: prefs=%, settings=%', __result.__preferences, __result.__settings;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('theme', pg_temp.ctx_jsonb('r') -> '__preferences' ->> 'theme'
+                     , 'has_locale', pg_temp.ctx_jsonb('r') -> '__settings' ? 'locale')
+    , jsonb_build_object('theme', 'dark', 'has_locale', true), 'Preferences set without affecting settings');
 
 -- ============================================================================
--- TEST 6: Custom data — independent from both
+-- Custom data - independent from both
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 6: Custom data — independent from both';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-6'
+        , pg_temp.ctx_bigint('user_1'), _custom_data := '{"employee_number": "E-1234", "department": "engineering"}'::jsonb) u));
+end $$;
 
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-6', __user_id,
-        _custom_data := '{"employee_number": "E-1234", "department": "engineering"}'::jsonb)
-    INTO __result;
-
-    IF __result.__custom_data->>'employee_number' = 'E-1234'
-       AND __result.__preferences->>'theme' = 'dark'
-       AND __result.__settings ? 'locale' THEN
-        RAISE NOTICE '  PASS: Custom data set, settings + preferences unchanged';
-    ELSE
-        RAISE EXCEPTION '  FAIL: custom=%, prefs=%, settings=%',
-            __result.__custom_data, __result.__preferences, __result.__settings;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('employee_number', pg_temp.ctx_jsonb('r') -> '__custom_data' ->> 'employee_number'
+                     , 'theme', pg_temp.ctx_jsonb('r') -> '__preferences' ->> 'theme'
+                     , 'has_locale', pg_temp.ctx_jsonb('r') -> '__settings' ? 'locale')
+    , jsonb_build_object('employee_number', 'E-1234', 'theme', 'dark', 'has_locale', true)
+    , 'Custom data set, settings + preferences unchanged');
 
 -- ============================================================================
--- TEST 7: All three jsonb columns + name in one call
+-- All three jsonb columns + name in one call
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 7: All three jsonb columns + name in one call';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_2' INTO __user_id;
+do $$
+begin
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-7'
+        , pg_temp.ctx_bigint('user_2'), _first_name := 'Alice', _settings := '{"locale": "de"}'::jsonb
+        , _preferences := '{"items_per_page": 50}'::jsonb, _custom_data := '{"cost_center": "CC-100"}'::jsonb) u));
+end $$;
 
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-7', __user_id,
-        _first_name  := 'Alice',
-        _settings    := '{"locale": "de"}'::jsonb,
-        _preferences := '{"items_per_page": 50}'::jsonb,
-        _custom_data := '{"cost_center": "CC-100"}'::jsonb)
-    INTO __result;
-
-    IF __result.__first_name = 'Alice'
-       AND __result.__settings->>'locale' = 'de'
-       AND (__result.__preferences->>'items_per_page')::integer = 50
-       AND __result.__custom_data->>'cost_center' = 'CC-100' THEN
-        RAISE NOTICE '  PASS: All fields updated in one call';
-    ELSE
-        RAISE EXCEPTION '  FAIL: %', __result;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('first_name', pg_temp.ctx_jsonb('r') ->> '__first_name'
+                     , 'locale', pg_temp.ctx_jsonb('r') -> '__settings' ->> 'locale'
+                     , 'items_per_page', (pg_temp.ctx_jsonb('r') -> '__preferences' ->> 'items_per_page')::integer
+                     , 'cost_center', pg_temp.ctx_jsonb('r') -> '__custom_data' ->> 'cost_center')
+    , jsonb_build_object('first_name', 'Alice', 'locale', 'de', 'items_per_page', 50, 'cost_center', 'CC-100')
+    , 'All fields updated in one call');
 
 -- ============================================================================
--- TEST 8: Null jsonb parameter leaves column unchanged
+-- Null jsonb parameter leaves column unchanged
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 8: Null jsonb parameter leaves column unchanged';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_2' INTO __user_id;
-
-    -- Update only first_name, all jsonb should stay
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-merge-8', __user_id,
-        _first_name := 'Bob')
-    INTO __result;
-
-    IF __result.__first_name = 'Bob'
-       AND __result.__settings->>'locale' = 'de'
-       AND (__result.__preferences->>'items_per_page')::integer = 50
-       AND __result.__custom_data->>'cost_center' = 'CC-100' THEN
-        RAISE NOTICE '  PASS: Name changed, all jsonb preserved';
-    ELSE
-        RAISE EXCEPTION '  FAIL: %', __result;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('first_name', u.__first_name
+                             , 'locale', u.__settings ->> 'locale'
+                             , 'items_per_page', (u.__preferences ->> 'items_per_page')::integer
+                             , 'cost_center', u.__custom_data ->> 'cost_center')
+     from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-merge-8', pg_temp.ctx_bigint('user_2'), _first_name := 'Bob') u)
+    , jsonb_build_object('first_name', 'Bob', 'locale', 'de', 'items_per_page', 50, 'cost_center', 'CC-100')
+    , 'Name changed, all jsonb preserved');

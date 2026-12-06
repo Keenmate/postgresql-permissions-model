@@ -1,50 +1,52 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
-
 -- ============================================================================
 -- Variant A: identity pre-created by object id, the first login fills the uid
 -- ============================================================================
+
+-- invitation service: Dan and Ivy from the directory, Dan becomes CDE admin
 do $$
 declare
-    __dan   bigint;
-    __ivy   bigint;
-    __r     record;
-    __state text;
+    __id bigint;
 begin
-    raise notice '';
-    raise notice '--- 002: pre-provisioned identity (object id) ---';
-
-    -- invitation service: Dan and Ivy from the directory, Dan becomes CDE admin
     select u.__user_id from auth.ensure_user_info('p18', 2, 'p18', 'dan@p18.com', 'Dan', 'p18_aad', 'dan@p18.com'
-        , _provider_oid := 'oid-dan') u into __dan;
+        , _provider_oid := 'oid-dan') u into __id;
+    perform pg_temp.ctx_set('dan', __id);
     select u.__user_id from auth.ensure_user_info('p18', 2, 'p18', 'ivy@p18.com', 'Ivy', 'p18_aad', 'ivy@p18.com'
-        , _provider_oid := 'oid-ivy') u into __ivy;
-    perform pg_temp.p18_is('two identities of one provider pre-created without uid',
-        (select count(*)::text from auth.user_identity where user_id in (__dan, __ivy) and provider_code = 'p18_aad' and uid is null), '2');
+        , _provider_oid := 'oid-ivy') u into __id;
+    perform pg_temp.ctx_set('ivy', __id);
 
-    perform auth.create_user_group_member('p18', 1, 'p18', (select val::int from _p18 where key = 'cde_admins'), __dan
-        , (select val::int from _p18 where key = 'cde'));
-
-    -- the same object id cannot be pre-provisioned for someone else
-    begin
-        perform auth.ensure_user_info('p18', 2, 'p18', 'mallory@p18.com', 'Mallory', 'p18_aad', null, _provider_oid := 'oid-dan');
-        raise notice 'FAIL: an object id was pre-provisioned for two users';
-    exception when others then
-        get stacked diagnostics __state = returned_sqlstate;
-        perform pg_temp.p18_is('object id of another user rejected (33007)', __state, '33007');
-    end;
-
-    -- someone with Dan's username but another object id: Dan has an identity, no claim
-    select * from pg_temp.p18_login('dan', null, _uid := 'uid-fake', _oid := 'oid-fake') into __r;
-    perform pg_temp.p18_is('same username, other object id: 33024', __r.__outcome_code, 'err_username_already_exists');
-
-    -- Dan's first login
-    select * from pg_temp.p18_login('dan', array[]::text[]) into __r;
-    perform pg_temp.p18_is('Dan logs in as the pre-provisioned user', __r.__outcome_code || ':' || (__r.__user_id = __dan), 'user_logged_in:true');
-    perform pg_temp.p18_is('uid filled in and verified',
-        (select uid || ':' || is_verified from auth.user_identity where user_id = __dan and provider_code = 'p18_aad'), 'uid-dan:true');
-    perform pg_temp.p18_is('Dan: CDE in the combobox, admin of CDE', pg_temp.p18_tenants('dan'), 'p18_cde / admin: p18_cde');
-
-    -- second login is an ordinary one
-    select * from pg_temp.p18_login('dan', array[]::text[]) into __r;
-    perform pg_temp.p18_is('Dan logs in again', __r.__outcome_code || ':' || (__r.__user_id = __dan), 'user_logged_in:true');
+    perform auth.create_user_group_member('p18', 1, 'p18', pg_temp.ctx_int('cde_admins'), pg_temp.ctx_bigint('dan')
+        , pg_temp.ctx_int('cde'));
 end $$;
+
+select pg_temp.expect_eq(
+    (select count(*) from auth.user_identity
+     where user_id in (pg_temp.ctx_bigint('dan'), pg_temp.ctx_bigint('ivy')) and provider_code = 'p18_aad' and uid is null)
+    , 2::bigint, 'two identities of one provider pre-created without uid');
+
+-- the same object id cannot be pre-provisioned for someone else
+select pg_temp.expect_raises('select auth.ensure_user_info(''p18'', 2, ''p18'', ''mallory@p18.com'', ''Mallory'', ''p18_aad'', null, _provider_oid := ''oid-dan'')'
+    , '33007', 'object id of another user rejected (33007)');
+
+-- someone with Dan's username but another object id: Dan has an identity, no claim
+select pg_temp.expect_eq((select l.__outcome_code from pg_temp.p18_login('dan', null, _uid := 'uid-fake', _oid := 'oid-fake') l)
+    , 'err_username_already_exists', 'same username, other object id: 33024');
+
+-- Dan's first login
+do $$
+declare
+    __r record;
+begin
+    select * from pg_temp.p18_login('dan', array[]::text[]) into __r;
+    perform pg_temp.ctx_set('dan_login', __r.__outcome_code || ':' || (__r.__user_id = pg_temp.ctx_bigint('dan')));
+end $$;
+
+select pg_temp.expect_eq(pg_temp.ctx_get('dan_login'), 'user_logged_in:true', 'Dan logs in as the pre-provisioned user');
+select pg_temp.expect_eq(
+    (select uid || ':' || is_verified from auth.user_identity where user_id = pg_temp.ctx_bigint('dan') and provider_code = 'p18_aad')
+    , 'uid-dan:true', 'uid filled in and verified');
+select pg_temp.expect_eq(pg_temp.p18_tenants('dan'), 'p18_cde / admin: p18_cde', 'Dan: CDE in the combobox, admin of CDE');
+
+-- second login is an ordinary one
+select pg_temp.expect_eq(
+    (select l.__outcome_code || ':' || (l.__user_id = pg_temp.ctx_bigint('dan')) from pg_temp.p18_login('dan', array[]::text[]) l)
+    , 'user_logged_in:true', 'Dan logs in again');

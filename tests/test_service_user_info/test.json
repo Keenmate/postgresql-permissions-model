@@ -1,0 +1,4 @@
+{
+  "name": "Service user info",
+  "description": "Regression: auth.create_service_user_info stores email and display_name in the right columns (wrapper passed them positionally, swapping them)"
+}

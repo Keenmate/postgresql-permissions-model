@@ -1,103 +1,41 @@
-set search_path = public, const, ext, stage, helpers, internal, unsecure, auth, triggers;
+-- ============================================================================
+-- First update auto-creates user_data row
+-- ============================================================================
+do $$
+begin
+    perform pg_temp.assert_false(exists(select from auth.user_data where user_id = pg_temp.ctx_bigint('user_1'))
+        , 'user_data row should not exist before first update');
+    perform pg_temp.ctx_set('r', (select to_jsonb(u) from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-ud-1'
+        , pg_temp.ctx_bigint('user_1'), _first_name := 'John') u));
+end $$;
+
+select pg_temp.expect_eq(jsonb_build_object('has_id', pg_temp.ctx_jsonb('r') ->> '__user_data_id' is not null
+                                          , 'first_name', pg_temp.ctx_jsonb('r') ->> '__first_name')
+    , jsonb_build_object('has_id', true, 'first_name', 'John'), 'Row auto-created with first_name=John');
 
 -- ============================================================================
--- TEST 1: First update auto-creates user_data row
+-- Name fields use coalesce - null leaves unchanged
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 1: First update auto-creates user_data row';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
-
-    -- No user_data row exists yet
-    IF exists (SELECT 1 FROM auth.user_data WHERE user_id = __user_id) THEN
-        RAISE EXCEPTION '  FAIL: user_data row should not exist before first update';
-    END IF;
-
-    -- First update creates the row
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-ud-1', __user_id,
-        _first_name := 'John')
-    INTO __result;
-
-    IF __result.__user_data_id IS NOT NULL AND __result.__first_name = 'John' THEN
-        RAISE NOTICE '  PASS: Row auto-created with first_name=John';
-    ELSE
-        RAISE EXCEPTION '  FAIL: Expected auto-created row, got %', __result;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('first', u.__first_name, 'last', u.__last_name)
+     from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-ud-2', pg_temp.ctx_bigint('user_1'), _last_name := 'Doe') u)
+    , jsonb_build_object('first', 'John', 'last', 'Doe'), 'first_name preserved, last_name updated');
 
 -- ============================================================================
--- TEST 2: Name fields use coalesce — null leaves unchanged
+-- All three name fields in one call
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 2: Name fields use coalesce — null leaves unchanged';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
-
-    -- Update last_name only, first_name should stay 'John'
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-ud-2', __user_id,
-        _last_name := 'Doe')
-    INTO __result;
-
-    IF __result.__first_name = 'John' AND __result.__last_name = 'Doe' THEN
-        RAISE NOTICE '  PASS: first_name preserved, last_name updated';
-    ELSE
-        RAISE EXCEPTION '  FAIL: first=%, last=%', __result.__first_name, __result.__last_name;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('first', u.__first_name, 'middle', u.__middle_name, 'last', u.__last_name)
+     from auth.update_user_data('test', pg_temp.ctx_bigint('admin'), 'test-ud-3', pg_temp.ctx_bigint('user_1')
+         , _first_name := 'Jane', _middle_name := 'M', _last_name := 'Smith') u)
+    , jsonb_build_object('first', 'Jane', 'middle', 'M', 'last', 'Smith'), 'All name fields updated');
 
 -- ============================================================================
--- TEST 3: All three name fields in one call
+-- Default jsonb values are empty objects
 -- ============================================================================
-DO $$
-DECLARE
-    __admin_id bigint;
-    __user_id bigint;
-    __result record;
-BEGIN
-    RAISE NOTICE 'TEST 3: All three name fields in one call';
-    SELECT val FROM _ud_test_data WHERE key = 'admin_id' INTO __admin_id;
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
-
-    SELECT * FROM auth.update_user_data('test', __admin_id, 'test-ud-3', __user_id,
-        _first_name := 'Jane', _middle_name := 'M', _last_name := 'Smith')
-    INTO __result;
-
-    IF __result.__first_name = 'Jane' AND __result.__middle_name = 'M' AND __result.__last_name = 'Smith' THEN
-        RAISE NOTICE '  PASS: All name fields updated';
-    ELSE
-        RAISE EXCEPTION '  FAIL: %', __result;
-    END IF;
-END $$;
-
--- ============================================================================
--- TEST 4: Default jsonb values are empty objects
--- ============================================================================
-DO $$
-DECLARE
-    __user_id bigint;
-    __result auth.user_data;
-BEGIN
-    RAISE NOTICE 'TEST 4: Default jsonb values are empty objects';
-    SELECT val FROM _ud_test_data WHERE key = 'user_id_1' INTO __user_id;
-
-    SELECT * FROM auth.user_data WHERE user_id = __user_id INTO __result;
-
-    IF __result.settings = '{}'::jsonb
-       AND __result.preferences = '{}'::jsonb
-       AND __result.custom_data = '{}'::jsonb THEN
-        RAISE NOTICE '  PASS: All jsonb columns default to {}';
-    ELSE
-        RAISE EXCEPTION '  FAIL: settings=%, preferences=%, custom_data=%',
-            __result.settings, __result.preferences, __result.custom_data;
-    END IF;
-END $$;
+select pg_temp.expect_eq(
+    (select jsonb_build_object('settings', settings, 'preferences', preferences, 'custom_data', custom_data)
+     from auth.user_data
+     where user_id = pg_temp.ctx_bigint('user_1'))
+    , jsonb_build_object('settings', '{}'::jsonb, 'preferences', '{}'::jsonb, 'custom_data', '{}'::jsonb)
+    , 'All jsonb columns default to {}');
