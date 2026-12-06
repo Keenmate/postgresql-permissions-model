@@ -4,7 +4,7 @@ Debee - PostgreSQL Migration Orchestrator (Python Version)
 Pure orchestration script - all database logic lives in external SQL files
 """
 
-__version__ = "1.5.1"
+__version__ = "1.6.0"
 
 import os
 import sys
@@ -69,6 +69,7 @@ class TestResult:
     pass_count: int = 0
     fail_count: int = 0
     skip_count: int = 0
+    known_count: int = 0
     error_count: int = 0
     error: bool = False
     setup_failed: bool = False
@@ -87,15 +88,18 @@ SUITE_FILE_PATTERN = re.compile(r'^(\d{3})_.*\.sql$', re.IGNORECASE)
 TEST_PSQL_PREFIX = re.compile(r'^psql:.*?:\d+: ')
 TEST_CONTEXT_LINE = re.compile(r'^\s*(CONTEXT:|QUERY:|STATEMENT:|HINT:|LINE \d+:|SQL statement "|SQL function "|PL/pgSQL function |\^)')
 TEST_FAIL_TOKEN = re.compile(r'(^|[^A-Za-z])FAIL([^A-Za-z]|$)')
+TEST_KNOWN_TOKEN = re.compile(r'(^|[^A-Za-z])KNOWN ISSUE:')
 TEST_SKIP_TOKEN = re.compile(r'(^|[^A-Za-z])SKIP([^A-Za-z]|$)')
 TEST_PASS_TOKEN = re.compile(r'(^|[^A-Za-z])PASS([^A-Za-z]|$)')
 
 
 def classify_test_line(line: str) -> Optional[str]:
-    """PASS / FAIL / SKIP / ERROR (an error that is not a FAIL assertion) or None"""
+    """PASS / FAIL / SKIP / KNOWN / ERROR (an error that is not a FAIL assertion) or None"""
     text = TEST_PSQL_PREFIX.sub('', line)
     if TEST_CONTEXT_LINE.match(text):
         return None
+    if TEST_KNOWN_TOKEN.search(text):
+        return "KNOWN"
     if TEST_FAIL_TOKEN.search(text):
         return "FAIL"
     if "ERROR:" in text:
@@ -214,6 +218,27 @@ begin
 	end if;
 end $debee$;
 
+-- A check that fails because of a known bug that is not fixed yet: _sql (an assertion, a DO block) runs and
+-- its failure is reported as KNOWN ISSUE, which does not fail the run. Once it passes, the bug is fixed and
+-- it is a FAIL until the known_issue wrapper is removed.
+create function pg_temp.known_issue(_issue text, _sql text, _msg text) returns void language plpgsql as $debee$
+declare
+	__failed  boolean := false;
+	__message text;
+begin
+	begin
+		execute _sql;
+	exception
+		when others then
+			get stacked diagnostics __message = message_text;
+			__failed := true;
+	end;
+	if not __failed then
+		raise exception '  FAIL: % (known issue % passes now: remove its pg_temp.known_issue wrapper)', _msg, _issue;
+	end if;
+	raise notice '  KNOWN ISSUE: % (%: %)', _msg, _issue, regexp_replace(__message, '^\s*FAIL:\s*', '');
+end $debee$;
+
 -- Context between DO blocks: session settings debee_ctx.<key>, rolled back with the transaction
 create function pg_temp.ctx_set(_key text, _value anycompatible) returns void language plpgsql as $debee$
 begin
@@ -225,7 +250,7 @@ declare
 	__value text := current_setting('debee_ctx.' || _key, true);
 begin
 	if __value is null then
-		raise exception '  FAIL: context key "%" is not set', _key;
+		raise exception '  FAIL: context key "%" is not set (a suite/file filter skips the files that set it?)', _key;
 	end if;
 	return __value;
 end $debee$;
@@ -734,6 +759,9 @@ class DebeeOrchestrator:
         self.update_start_number = -1
         self.update_end_number = -1
         self.aborted = False
+        self.psql_variables: List[str] = []
+        self.env_sources: Dict[str, str] = {}   # key -> env file that set it last
+        self.env_files: List[str] = []
 
     def print_error(self, message: str) -> None:
         """Print error message in red"""
@@ -755,10 +783,12 @@ class DebeeOrchestrator:
             return
         print(message)
 
-    def set_env_var(self, key: str, value: str) -> None:
+    def set_env_var(self, key: str, value: str, source: str = "") -> None:
         """Set environment variable"""
         os.environ[key] = value
         self.env_vars[key] = value
+        if source:
+            self.env_sources[key] = source
 
     def prepare_environment(self, env_file_path: str) -> bool:
         """Load environment variables from .env file"""
@@ -793,14 +823,79 @@ class DebeeOrchestrator:
                         value = value[1:-1]
 
                     # Set environment variable
-                    self.set_env_var(key, value)
+                    self.set_env_var(key, value, env_file_path)
 
             self.print_success(f"Environment variables set successfully from {env_file_path}")
+            self.env_files.append(env_file_path)
             return True
 
         except Exception as e:
             self.print_error(f"Failed to read environment file: {e}")
             return False
+
+    @staticmethod
+    def read_base_env(env_file_path: str) -> str:
+        """DEBEEBASEENV of an env file (the last one wins), quotes removed; empty when not set"""
+        base = ""
+        with open(env_file_path, 'r', encoding='utf-8') as f:
+            for line in f:
+                match = re.match(r'^\s*DEBEEBASEENV\s*=(.*)$', line.rstrip("\r\n"))
+                if match:
+                    base = match.group(1).strip()
+                    if len(base) >= 2 and base[0] == base[-1] and base[0] in "\"'":
+                        base = base[1:-1]
+        return base
+
+    def get_env_file_chain(self, env_file: str) -> Optional[List[str]]:
+        """The env file and its DEBEEBASEENV parents, root first. None (error printed) on a loop or missing parent."""
+        chain = [env_file]
+        while True:
+            base = self.read_base_env(chain[-1])
+            if not base:
+                return list(reversed(chain))
+            if base in chain:
+                self.print_error(f"DEBEEBASEENV loop: {' -> '.join(chain + [base])}")
+                return None
+            if not Path(base).is_file():
+                self.print_error(f"DEBEEBASEENV in {chain[-1]}: {base} not found")
+                return None
+            chain.append(base)
+
+    def load_environment(self) -> bool:
+        """debee.env (or debee.<name>.env with -e) with its DEBEEBASEENV chain, root first, then its local
+        .debee file. Only the chosen environment's local file is read, not the local files of its bases."""
+        if self.environment:
+            env_file = f"debee.{self.environment}.env"
+            local_env_file = f".debee.{self.environment}.env"
+        else:
+            env_file = "debee.env"
+            local_env_file = ".debee.env"
+
+        if not Path(env_file).exists():
+            self.print_error(f"Could not find {env_file}")
+            return False
+        chain = self.get_env_file_chain(env_file)
+        if chain is None:
+            return False
+        for path in chain:
+            if not self.prepare_environment(path):
+                return False
+        if Path(local_env_file).exists():
+            self.prepare_environment(local_env_file)
+        return True
+
+    def print_env(self, export: bool) -> None:
+        """--print-env: the merged settings with the file each came from, passwords masked.
+        --export-env: KEY=value lines in env file format, nothing else (for other scripts)."""
+        if not export:
+            print("Environment files: " + " -> ".join(self.env_files))
+        for key in sorted(self.env_vars):
+            value = self.env_vars[key]
+            if export:
+                print(f"{key}={value}")
+            else:
+                shown = "********" if "PASSWORD" in key.upper() and value else value
+                print(f"{key}={shown}  ({self.env_sources.get(key, '')})")
 
     @staticmethod
     def is_feature_enabled(name: str) -> bool:
@@ -842,6 +937,26 @@ class DebeeOrchestrator:
         exit_code = self.run_updater(*arguments)
         self.aborted = exit_code == load_updater()["EXIT_ABORTED"]
         return exit_code == 0
+
+    def prepare_psql_variables(self) -> None:
+        """psql variables for every SQL file debee runs: DBDESTDB, DBENVIRONMENT (the -e name, empty without)
+        and the settings named in DBPSQLVARS, so one script can serve every environment (:"DBDESTDB")"""
+        variables = {"DBDESTDB": self.env_vars.get("DBDESTDB", ""), "DBENVIRONMENT": self.environment or ""}
+        for name in self.env_vars.get("DBPSQLVARS", "").split(";"):
+            name = name.strip()
+            if not name:
+                continue
+            if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', name):
+                self.print_warning(f"DBPSQLVARS: invalid name '{name}', skipped")
+            elif "PASSWORD" in name.upper():
+                self.print_warning(f"DBPSQLVARS: {name} not passed, passwords stay out of the psql command line")
+            elif name not in self.env_vars:
+                self.print_warning(f"DBPSQLVARS: {name} is not set in the environment files, skipped")
+            else:
+                variables[name] = self.env_vars[name]
+        self.psql_variables = []
+        for name, value in variables.items():
+            self.psql_variables += ["-v", f"{name}={value}"]
 
     def set_current_database(self, database_name: str) -> None:
         """Set current database for PostgreSQL operations"""
@@ -893,7 +1008,7 @@ class DebeeOrchestrator:
 
         try:
             result = subprocess.run(
-                [psql_cmd, "-q", "-b", "-n", "--csv", "-v", "ON_ERROR_STOP=1", "-f", sql_file],
+                [psql_cmd, "-q", "-b", "-n", "--csv", "-v", "ON_ERROR_STOP=1", *self.psql_variables, "-f", sql_file],
                 capture_output=True,
                 text=True,
                 env=os.environ
@@ -1230,19 +1345,19 @@ class DebeeOrchestrator:
             if sql_file:
                 self.print_info(f"Executing SQL file: {sql_file}")
                 result = subprocess.run(
-                    [psql_cmd, "-v", "ON_ERROR_STOP=1", "-f", sql_file],
+                    [psql_cmd, "-v", "ON_ERROR_STOP=1", *self.psql_variables, "-f", sql_file],
                     env=os.environ
                 )
             elif sql_command:
                 self.print_info("Executing SQL command")
                 result = subprocess.run(
-                    [psql_cmd, "-c", sql_command],
+                    [psql_cmd, *self.psql_variables, "-c", sql_command],
                     env=os.environ
                 )
             else:
                 self.print_info(f"Opening interactive psql session against {dest_db} ...")
                 result = subprocess.run(
-                    [psql_cmd],
+                    [psql_cmd, *self.psql_variables],
                     env=os.environ
                 )
 
@@ -1474,7 +1589,7 @@ class DebeeOrchestrator:
             with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
             try:
-                proc = subprocess.run([psql_cmd, "-X", "-f", tmp_path], stdout=subprocess.PIPE,
+                proc = subprocess.run([psql_cmd, "-X", *self.psql_variables, "-f", tmp_path], stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                       errors="replace", env=os.environ)
             except FileNotFoundError:
@@ -1495,6 +1610,8 @@ class DebeeOrchestrator:
                 result.fail_count += 1
             elif kind == "SKIP":
                 result.skip_count += 1
+            elif kind == "KNOWN":
+                result.known_count += 1
             elif kind == "ERROR":
                 result.error_count += 1
 
@@ -1509,7 +1626,7 @@ class DebeeOrchestrator:
                 continue
             elif kind == "PASS":
                 print(f"  {Colors.GREEN}{line}{Colors.NC}")
-            elif kind == "SKIP":
+            elif kind in ("SKIP", "KNOWN"):
                 print(f"  {Colors.YELLOW}{line}{Colors.NC}")
             else:
                 print(f"  {line}")
@@ -1579,6 +1696,7 @@ class DebeeOrchestrator:
             result.pass_count += section.pass_count
             result.fail_count += section.fail_count
             result.skip_count += section.skip_count
+            result.known_count += section.known_count
             result.error_count += section.error_count
             if verbose or section.fail_count or section.error_count:
                 if section_name != "(preamble)" and (verbose or section_lines):
@@ -1605,6 +1723,7 @@ class DebeeOrchestrator:
                 result.pass_count += file_result.pass_count
                 result.fail_count += file_result.fail_count
                 result.skip_count += file_result.skip_count
+                result.known_count += file_result.known_count
                 result.error_count += file_result.error_count
             if not file_result.passed:
                 if not verbose:
@@ -1782,6 +1901,7 @@ class DebeeOrchestrator:
         total_pass = sum(r.pass_count for r in results)
         total_fail = sum(r.fail_count for r in results)
         total_skip = sum(r.skip_count for r in results)
+        total_known = sum(r.known_count for r in results)
         # psql errors that are not FAIL assertions, plus runs that died without any counted line
         total_errors = sum(r.error_count for r in results) + \
             sum(1 for r in results if r.error and r.error_count == 0 and r.fail_count == 0)
@@ -1800,6 +1920,8 @@ class DebeeOrchestrator:
             self.print_info(f"FAILED: {total_fail}")
         if total_skip > 0 and not self.silent:
             print(f"{Colors.YELLOW}SKIPPED: {total_skip}{Colors.NC}")
+        if total_known > 0 and not self.silent:
+            print(f"{Colors.YELLOW}KNOWN ISSUES: {total_known}{Colors.NC}")
         if total_errors > 0:
             self.print_error(f"ERRORS: {total_errors}")
         self.print_info(f"Total:  {total_pass + total_fail}")
@@ -1920,7 +2042,7 @@ class DebeeOrchestrator:
             self.print_error(f"Invalid operation: {operation.value}")
             return False
 
-    def run(self, operations: List[Operation],
+    def run(self, operations: Optional[List[Operation]],
             start_number: int = -1,
             end_number: int = -1,
             sql_file: Optional[str] = None,
@@ -1928,17 +2050,12 @@ class DebeeOrchestrator:
             test_filter: str = "all",
             test_verbose: bool = False,
             to_version: Optional[str] = None,
-            force: bool = False) -> bool:
-        """Run orchestration with specified operations"""
+            force: bool = False,
+            show_env: Optional[str] = None) -> bool:
+        """Run orchestration with specified operations (None: DBOPERATIONS from the env file, else fullService)"""
         self.to_version = to_version
         self.force = force
-        if Operation.UPDATE_DEBEE in operations and len(operations) > 1:
-            self.print_error("updateDebee runs on its own, without other operations")
-            return False
-        if Operation.UPDATE_DEBEE not in operations:
-            for flag, value in (("--to-version", to_version), ("--force", force)):
-                if value:
-                    self.print_warning(f"{flag} only applies to updateDebee, ignored")
+        self.show_env = show_env  # "print" / "export": show the loaded settings and stop
         self.update_start_number = start_number
         self.update_end_number = end_number
         self.sql_file = sql_file
@@ -1946,26 +2063,30 @@ class DebeeOrchestrator:
         self.test_filter = test_filter
         self.test_verbose = test_verbose
 
-        # Load environment files
-        if self.environment:
-            env_file = f"debee.{self.environment}.env"
-            local_env_file = f".debee.{self.environment}.env"
-        else:
-            env_file = "debee.env"
-            local_env_file = ".debee.env"
-
-        # Check if main environment file exists
-        if not Path(env_file).exists():
-            self.print_error(f"Could not find {env_file}")
+        # Load environment files (with their DEBEEBASEENV chain)
+        if not self.load_environment():
             return False
+        if self.show_env is not None:
+            self.print_env(export=self.show_env == "export")
+            return True
 
-        # Load main environment file
-        if not self.prepare_environment(env_file):
+        # Operations: -o wins, then DBOPERATIONS, then fullService
+        if operations is None:
+            configured = self.env_vars.get("DBOPERATIONS", "").strip()
+            try:
+                operations = parse_operations(configured or "fullService")
+            except ValueError as e:
+                self.print_error(f"DBOPERATIONS: {e}")
+                return False
+            if configured:
+                self.print_info(f"Operations from DBOPERATIONS: {configured}")
+        if Operation.UPDATE_DEBEE in operations and len(operations) > 1:
+            self.print_error("updateDebee runs on its own, without other operations")
             return False
-
-        # Load local environment file if it exists
-        if Path(local_env_file).exists():
-            self.prepare_environment(local_env_file)
+        if Operation.UPDATE_DEBEE not in operations:
+            for flag, value in (("--to-version", to_version), ("--force", force)):
+                if value:
+                    self.print_warning(f"{flag} only applies to updateDebee, ignored")
 
         # Resolve migration range: CLI args win; otherwise fall back to env vars loaded above.
         if self.update_start_number == -1 and self.env_vars.get("DBUPDATESTARTNUMBER"):
@@ -1984,6 +2105,7 @@ class DebeeOrchestrator:
             self.set_env_var("DBPSQLFILE", "psql")
         if "DBPGRESTOREFILE" not in self.env_vars:
             self.set_env_var("DBPGRESTOREFILE", "pg_restore")
+        self.prepare_psql_variables()
 
         if Operation.UPDATE_DEBEE not in operations:
             if not self.silent:
@@ -2040,7 +2162,7 @@ Run from the directory that holds your .env file, migration files (NNN_*.sql), a
 recreate script, backup file, tests/ folder, and extract-db-objects.py. Migration files and tests
 are discovered relative to the current working directory.
 
-OPERATIONS  (comma-separated; default: fullService)
+OPERATIONS  (comma-separated; default: DBOPERATIONS from the env file, else fullService)
 
   recreateDatabase     Drop and recreate the target DB by running the SQL script in DBRECREATESCRIPT,
                        connected to DBCONNECTDB. Destructive.
@@ -2065,6 +2187,8 @@ OPERATIONS  (comma-separated; default: fullService)
                        (test_popup_*), an exact name, @group (tests.json "groups"), suite/file
                        (one suite file plus the suite's setup + cleanup) or !term to exclude.
                        A filter that matches nothing, or an unknown @group, exits 1.
+                       A check that fails on a known, unfixed bug: pg_temp.known_issue(issue, sql, msg)
+                       reports KNOWN ISSUE (counted, not a failure); a FAIL once it passes.
   fullService          recreateDatabase + restoreDatabase + preUpdateScripts + updateDatabase +
                        postUpdateScripts, in sequence. Destructive - recreates and restores the DB.
   updateDebee          Update debee itself in the current folder from its releases (the latest, or
@@ -2086,7 +2210,7 @@ MIGRATION FILE NAMING
 
 OPTIONS  (PowerShell / Bash + Python)
 
-  -Operations        / -o, --operations      Comma-separated operations (default fullService)
+  -Operations        / -o, --operations      Comma-separated operations (default DBOPERATIONS, else fullService)
   -Environment       / -e, --environment      Load debee.<name>.env instead of debee.env
   -UpdateStartNumber / -s, --start-number     First migration number (default: env DBUPDATESTARTNUMBER, else all)
   -UpdateEndNumber   / -n, --end-number       Last migration number  (default: env DBUPDATEENDNUMBER, else all)
@@ -2101,12 +2225,18 @@ OPTIONS  (PowerShell / Bash + Python)
   -Version, -V       / -V, --version          Print version and exit
   -Help, -h          / -h, --help             Show short help
   -Llm               / --llm                  Print this reference document
+  -PrintEnv          / --print-env            Print the loaded settings with their file (passwords masked), exit
+  -ExportEnv         / --export-env           Print the loaded settings as KEY=value lines (for other scripts), exit
 
 ENVIRONMENT FILES  (loaded from the current directory)
 
   With -Environment/-e NAME:  debee.<NAME>.env   then  .debee.<NAME>.env   (local overrides, gitignored)
   Without an environment:     debee.env          then  .debee.env
   The base file must exist; the .local file is optional and layered on top (later wins).
+  DEBEEBASEENV=<file> in an env file loads that file first (its own DEBEEBASEENV before it, any depth):
+    debee.env -> debee.test.env -> debee.gcp-test.env -> .debee.gcp-test.env   (later wins)
+  Only the chosen environment's local file is read, never the local files of its bases. A loop or a
+  missing base stops the run. Any setting can be overridden; an empty value clears it.
 
 ENVIRONMENT VARIABLES
 
@@ -2121,6 +2251,8 @@ ENVIRONMENT VARIABLES
     DBBACKUPTYPE          Backup format: custom (default) / dir / file
     DBRESTOREJOBCOUNT     Parallel pg_restore jobs (-j)
     DBCREATEONRESTORE     true -> create the DB before restoring
+  Operations:
+    DBOPERATIONS          Operations to run when -o/-Operations is not given (default fullService)
   Migrations:
     DBUPDATESTARTNUMBER   Default start number when -s/-UpdateStartNumber not given
     DBUPDATEENDNUMBER     Default end number when -n/-UpdateEndNumber not given
@@ -2135,9 +2267,13 @@ ENVIRONMENT VARIABLES
   Tooling / safety:
     DBPSQLFILE            psql binary/path (default psql)
     DBPGRESTOREFILE       pg_restore binary/path (default pg_restore)
+    DBPSQLVARS            Semicolon list of settings passed to every SQL file as psql variables
+                          (next to DBDESTDB and DBENVIRONMENT, always passed; never a *PASSWORD*)
     DBPRODENVIRONMENT     true -> require typed 'yes' confirmation before running (bypass with -Yes/-y)
   Tests:
     DBTESTSDIR            Folder with the runTests tests (default tests)
+  Env files:
+    DEBEEBASEENV          Env file this one builds on (loaded first; see ENVIRONMENT FILES)
   Self-update (updateDebee):
     DEBEESCRIPTS          Scripts to install: ps1;sh;py (default: the ones in the folder)
     DEBEEFEATURES         NAME:on|off;... (default all on): AI (debee/ai), VERSIONTABLE
@@ -2145,6 +2281,14 @@ ENVIRONMENT VARIABLES
                           DOCS (debee/docs, README, CHANGELOG, release notes, example tests)
     DEBEEUPDATECHECK      daily "debee X is available" line, on a terminal only; true -> also without one, false -> never (skipped with -q or CI set)
     DEBEEUPDATEURL        Release source, URL or local folder (default https://github.com/KeenMate/debee/releases)
+
+PSQL VARIABLES
+
+  Every SQL file debee runs (recreate, migrations, pre/post-update, execSql, tests) gets the psql
+  variables DBDESTDB, DBENVIRONMENT (the -e name, empty without one) and the settings named in
+  DBPSQLVARS, so one script serves every environment:
+    create database :"DBDESTDB";   grant usage on schema app to :"DBAPPROLE";
+  Variables are not expanded inside quoted literals or dollar-quoted bodies (DO blocks, functions).
 
 PRODUCTION CONFIRMATION
 
@@ -2171,6 +2315,12 @@ def format_llm_output() -> str:
 
 def main():
     """Main entry point"""
+    # Redirected output on Windows is cp1252: a character it lacks (Czech in a test failure) must not end the run
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     parser = argparse.ArgumentParser(
         description='PostgreSQL Migration Orchestrator - Python Version',
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2196,11 +2346,11 @@ Environment files:
     parser.add_argument('-e', '--environment',
                         help='Environment name for configuration')
     parser.add_argument('-o', '--operations',
-                        default='fullService',
                         help='Comma-separated operations to perform '
                              '(recreateDatabase, restoreDatabase, updateDatabase, '
                              'preUpdateScripts, postUpdateScripts, prepareVersionTable, '
-                             'execSql, runTests, fullService, updateDebee)')
+                             'execSql, runTests, fullService, updateDebee); '
+                             'default: DBOPERATIONS from the env file, else fullService')
     parser.add_argument('-s', '--start-number',
                         type=int,
                         default=-1,
@@ -2224,6 +2374,14 @@ Environment files:
     parser.add_argument('--force',
                         action='store_true',
                         help='updateDebee: overwrite files changed locally (copies go to .debee/backup/)')
+    parser.add_argument('--print-env',
+                        action='store_true',
+                        help='Print the settings the env files give (with the file each came from, '
+                             'passwords masked) and exit')
+    parser.add_argument('--export-env',
+                        action='store_true',
+                        help='Print the settings as KEY=value lines (env file format, passwords included) '
+                             'for other scripts, and exit')
     parser.add_argument('--no-color',
                         action='store_true',
                         help='Disable colored output')
@@ -2254,9 +2412,9 @@ Environment files:
         Colors.disable()
         os.environ["NO_COLOR"] = "1"  # the updater paints its own output
 
-    # Parse operations
+    # Parse operations (none given: resolved from DBOPERATIONS once the env file is loaded)
     try:
-        operations = parse_operations(args.operations)
+        operations = parse_operations(args.operations) if args.operations is not None else None
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         print("Valid operations: recreateDatabase, restoreDatabase, updateDatabase, "
@@ -2265,14 +2423,15 @@ Environment files:
         return 1
 
     # Create orchestrator and run
-    orchestrator = DebeeOrchestrator(environment=args.environment, silent=args.silent,
+    show_env = "export" if args.export_env else "print" if args.print_env else None
+    orchestrator = DebeeOrchestrator(environment=args.environment, silent=args.silent or show_env is not None,
                                      assume_yes=args.yes)
 
     if orchestrator.run(operations, args.start_number, args.end_number,
                         sql_file=args.sql_file, sql_command=args.sql,
                         test_filter=args.test_filter,
                         test_verbose=args.test_verbose,
-                        to_version=args.to_version, force=args.force):
+                        to_version=args.to_version, force=args.force, show_env=show_env):
         return 0
     else:
         return 1

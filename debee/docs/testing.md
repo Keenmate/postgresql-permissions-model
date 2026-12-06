@@ -187,7 +187,8 @@ Functions in `pg_temp` are never found through `search_path`, so always call the
 | `pg_temp.fail(msg)` | always |
 | `pg_temp.pass(msg)` / `pg_temp.skip(msg)` | — prints `  PASS: msg` / `  SKIP: msg` |
 | `pg_temp.ctx_set(key, value)` | — stores a value for later files (session setting `debee_ctx.<key>`) |
-| `pg_temp.ctx_get(key)` → text, `ctx_int`, `ctx_bigint`, `ctx_bool`, `ctx_date`, `ctx_jsonb` | the key was never set |
+| `pg_temp.ctx_get(key)` → text, `ctx_int`, `ctx_bigint`, `ctx_bool`, `ctx_date`, `ctx_jsonb` | the key was never set (also when a `suite/file` filter skipped the file that sets it) |
+| `pg_temp.known_issue(issue, sql, msg)` | `sql` **passes**: the bug is fixed, remove the wrapper ([Known issues](#known-issues)) |
 
 Failures raise `  FAIL: <msg> (expected …, got …)`. Example:
 
@@ -211,12 +212,33 @@ END $$;
 
 `assert_raises` raises its FAIL outside the error handler, so the test's own failure can never be mistaken for the expected error (the classic trap: `RAISE EXCEPTION 'FAIL…'` is `P0001`, the same sqlstate as many trigger errors). Since the SQL is passed as text, use `format()` with `%L` for values; the inline `BEGIN … EXCEPTION WHEN sqlstate … END` idiom still works where it reads better.
 
+## Known Issues
+
+A test that fails because of a known bug that is not fixed yet should neither fail every run nor be
+turned into a `skip` (which hides it the same way a missing feature does). Wrap the check:
+
+```sql
+select pg_temp.known_issue('DH-412', $sql$
+	select pg_temp.assert_eq((select total from public.get_summary(...)), 4, 'manager sees the team')
+$sql$, 'manager default-scope total');
+
+-- a whole DO block works too
+select pg_temp.known_issue('DH-413', $sql$ do $d$ begin ... end $d$ $sql$, 'deputy total');
+```
+
+- The check fails (an assertion or any error): `  KNOWN ISSUE: manager default-scope total (DH-412: manager sees the team (expected 4, got NULL))`.
+  It is counted on its own summary line, `KNOWN ISSUES: n`, and does not fail the run.
+- The check passes: `  FAIL: … (known issue DH-412 passes now: remove its pg_temp.known_issue wrapper)` — a
+  fixed bug can't stay marked.
+- Whatever the check changed is rolled back (it runs in a subtransaction).
+
 ## Result Detection
 
 The runner reads psql's output line by line. Each line counts at most once:
 
 | Result | Line contains |
 |--------|---------------|
+| **KNOWN ISSUE** | `KNOWN ISSUE:` (from `pg_temp.known_issue`) |
 | **FAIL** | the word `FAIL` |
 | **ERROR** | `ERROR:` without `FAIL` — an SQL error that is not an assertion (typo, unexpected exception) |
 | **SKIP** | the word `SKIP` |
@@ -227,7 +249,7 @@ The runner reads psql's output line by line. Each line counts at most once:
 - A test item passes when it has no FAIL and no ERROR line and psql exited 0 (or, in transaction mode, the setup phase completed).
 - `SELECT`-style tests work too: a result row containing `PASS: …` counts as a pass.
 
-Output is colorized: PASS green, FAIL / ERROR red, SKIP yellow.
+Output is colorized: PASS green, FAIL / ERROR red, SKIP and KNOWN ISSUE yellow.
 
 ## Output Modes
 
@@ -267,7 +289,7 @@ Suites: 0 passed, 1 failed
 Files:  0 passed, 1 failed
 ```
 
-`SKIPPED` and `ERRORS` are only printed when non-zero.
+`SKIPPED`, `KNOWN ISSUES` and `ERRORS` are only printed when non-zero.
 
 ## Test Filtering
 

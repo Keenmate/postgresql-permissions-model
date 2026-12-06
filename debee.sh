@@ -3,13 +3,20 @@
 # Debee - PostgreSQL Migration Orchestrator (Bash Version)
 # Pure orchestration script - all database logic lives in external SQL files
 
-DEBEE_VERSION="1.5.1"
+DEBEE_VERSION="1.6.0"
 
 set -e  # Exit on error
 
 # Default values
 ENVIRONMENT=""
 OPERATIONS=("fullService")
+OPERATIONS_GIVEN=false
+# Keys loaded from the env files -> the file that set them last (DBPSQLVARS only passes these)
+declare -A _ENV_FILE_KEYS=()
+_ENV_FILES=()
+_CURRENT_ENV_FILE=""
+# --print-env / --export-env: print the loaded settings and stop
+SHOW_ENV=""
 UPDATE_START_NUMBER=-1
 UPDATE_END_NUMBER=-1
 SQL_FILE=""
@@ -53,6 +60,69 @@ set_env_var() {
     local key=$1
     local value=$2
     export "$key=$value"
+    _ENV_FILE_KEYS["$key"]="$_CURRENT_ENV_FILE"
+}
+
+# DEBEEBASEENV of an env file (the last one wins), quotes removed; empty when not set
+read_base_env() {
+    local file="$1" line base=""
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ "$line" =~ ^[[:space:]]*DEBEEBASEENV[[:space:]]*=(.*)$ ]]; then
+            base="${BASH_REMATCH[1]}"
+            base="${base#"${base%%[![:space:]]*}"}"
+            base="${base%"${base##*[![:space:]]}"}"
+            if [[ ${#base} -ge 2 && "${base:0:1}" == "${base: -1}" && ( "${base:0:1}" == '"' || "${base:0:1}" == "'" ) ]]; then
+                base="${base:1:${#base}-2}"
+            fi
+        fi
+    done < "$file"
+    printf '%s' "$base"
+}
+
+# The env file and its DEBEEBASEENV parents, root first, in _ENV_CHAIN. Returns 1 (error printed) on a
+# loop or a missing parent.
+resolve_env_chain() {
+    local chain=("$1") base f joined i
+    while true; do
+        base=$(read_base_env "${chain[${#chain[@]}-1]}")
+        [[ -z "$base" ]] && break
+        for f in "${chain[@]}"; do
+            if [[ "$f" == "$base" ]]; then
+                joined=""
+                for f in "${chain[@]}" "$base"; do joined+="${joined:+ -> }$f"; done
+                print_error "DEBEEBASEENV loop: $joined"
+                return 1
+            fi
+        done
+        if [[ ! -f "$base" ]]; then
+            print_error "DEBEEBASEENV in ${chain[${#chain[@]}-1]}: $base not found"
+            return 1
+        fi
+        chain+=("$base")
+    done
+    _ENV_CHAIN=()
+    for (( i=${#chain[@]}-1; i>=0; i-- )); do _ENV_CHAIN+=("${chain[$i]}"); done
+}
+
+# --print-env: the merged settings with the file each came from, passwords masked.
+# --export-env: KEY=value lines in env file format, nothing else (for other scripts).
+print_env() {
+    local key value joined="" f
+    if [[ "$SHOW_ENV" != "export" ]]; then
+        for f in "${_ENV_FILES[@]}"; do joined+="${joined:+ -> }$f"; done
+        echo "Environment files: $joined"
+    fi
+    while IFS= read -r key; do
+        [[ -z "$key" ]] && continue
+        value="${!key}"
+        if [[ "$SHOW_ENV" == "export" ]]; then
+            printf '%s=%s\n' "$key" "$value"
+        else
+            [[ "${key^^}" == *PASSWORD* && -n "$value" ]] && value="********"
+            printf '%s=%s  (%s)\n' "$key" "$value" "${_ENV_FILE_KEYS[$key]}"
+        fi
+    done < <(printf '%s\n' "${!_ENV_FILE_KEYS[@]}" | LC_ALL=C sort)
 }
 
 # Prepare environment from .env file
@@ -61,6 +131,7 @@ prepare_environment() {
 
     if [[ -f "$env_file" ]]; then
         print_info "Loading environment from $env_file"
+        _CURRENT_ENV_FILE="$env_file"
 
         # Read file line by line
         while IFS= read -r line || [[ -n "$line" ]]; do
@@ -93,6 +164,7 @@ prepare_environment() {
         done < "$env_file"
 
         print_success "Environment variables set successfully from $env_file"
+        _ENV_FILES+=("$env_file")
     else
         print_error "File not found: $env_file"
         return 1
@@ -170,7 +242,7 @@ recreate_database() {
         return 1
     fi
 
-    $DBPSQLFILE -v ON_ERROR_STOP=1 -f "$DBRECREATESCRIPT"
+    $DBPSQLFILE -v ON_ERROR_STOP=1 "${PSQL_VARIABLES[@]}" -f "$DBRECREATESCRIPT"
 }
 
 # Restore database
@@ -196,7 +268,7 @@ restore_database() {
         "file")
             print_info "Restoring from file: $backup_filepath"
             set_current_database "$DBDESTDB"
-            $DBPSQLFILE -v ON_ERROR_STOP=1 -f "$backup_filepath"
+            $DBPSQLFILE -v ON_ERROR_STOP=1 "${PSQL_VARIABLES[@]}" -f "$backup_filepath"
             ;;
         "dir")
             print_info "Restoring from directory: $backup_filepath"
@@ -234,7 +306,7 @@ update_database_with_files() {
     for file in "$@"; do
         if [[ -f "$file" ]] && [[ -s "$file" ]]; then
             print_info ".. with file: $file"
-            $DBPSQLFILE -q -b -n --csv -v ON_ERROR_STOP=1 -f "$file"
+            $DBPSQLFILE -q -b -n --csv -v ON_ERROR_STOP=1 "${PSQL_VARIABLES[@]}" -f "$file"
         fi
     done
 }
@@ -473,13 +545,13 @@ exec_sql() {
 
     if [[ -n "$sql_file" ]]; then
         print_info "Executing SQL file: $sql_file"
-        $DBPSQLFILE -v ON_ERROR_STOP=1 -f "$sql_file"
+        $DBPSQLFILE -v ON_ERROR_STOP=1 "${PSQL_VARIABLES[@]}" -f "$sql_file"
     elif [[ -n "$sql_command" ]]; then
         print_info "Executing SQL command"
-        $DBPSQLFILE -c "$sql_command"
+        $DBPSQLFILE "${PSQL_VARIABLES[@]}" -c "$sql_command"
     else
         print_info "Opening interactive psql session against $DBDESTDB ..."
-        $DBPSQLFILE
+        $DBPSQLFILE "${PSQL_VARIABLES[@]}"
     fi
 }
 
@@ -594,6 +666,27 @@ begin
 	end if;
 end $debee$;
 
+-- A check that fails because of a known bug that is not fixed yet: _sql (an assertion, a DO block) runs and
+-- its failure is reported as KNOWN ISSUE, which does not fail the run. Once it passes, the bug is fixed and
+-- it is a FAIL until the known_issue wrapper is removed.
+create function pg_temp.known_issue(_issue text, _sql text, _msg text) returns void language plpgsql as $debee$
+declare
+	__failed  boolean := false;
+	__message text;
+begin
+	begin
+		execute _sql;
+	exception
+		when others then
+			get stacked diagnostics __message = message_text;
+			__failed := true;
+	end;
+	if not __failed then
+		raise exception '  FAIL: % (known issue % passes now: remove its pg_temp.known_issue wrapper)', _msg, _issue;
+	end if;
+	raise notice '  KNOWN ISSUE: % (%: %)', _msg, _issue, regexp_replace(__message, '^\s*FAIL:\s*', '');
+end $debee$;
+
 -- Context between DO blocks: session settings debee_ctx.<key>, rolled back with the transaction
 create function pg_temp.ctx_set(_key text, _value anycompatible) returns void language plpgsql as $debee$
 begin
@@ -605,7 +698,7 @@ declare
 	__value text := current_setting('debee_ctx.' || _key, true);
 begin
 	if __value is null then
-		raise exception '  FAIL: context key "%" is not set', _key;
+		raise exception '  FAIL: context key "%" is not set (a suite/file filter skips the files that set it?)', _key;
 	end if;
 	return __value;
 end $debee$;
@@ -1144,7 +1237,7 @@ is_feature_enabled() {
 # runTests result detection: one result per line, whole words only (PASSWORD is not a PASS).
 # The psql:file:line: prefix is ignored, as are lines that echo SQL source on errors
 # (CONTEXT / QUERY / LINE n / SQL statement "..." / PL/pgSQL function ...).
-# Prints "<kind><TAB><line>" per input line; kind is P / F / S / E or - (no result).
+# Prints "<kind><TAB><line>" per input line; kind is P / F / S / K (known issue) / E or - (no result).
 _DEBEE_CLASSIFY_AWK='
 {
     sub(/\r$/, "")
@@ -1156,6 +1249,8 @@ _DEBEE_CLASSIFY_AWK='
     kind = "-"
     if (text ~ /^[ \t]*(CONTEXT:|QUERY:|STATEMENT:|HINT:|LINE [0-9]+:|SQL statement "|SQL function "|PL\/pgSQL function |\^)/) {
         kind = "-"
+    } else if (text ~ /(^|[^A-Za-z])KNOWN ISSUE:/) {
+        kind = "K"
     } else if (text ~ /(^|[^A-Za-z])FAIL([^A-Za-z]|$)/) {
         kind = "F"
     } else if (index(text, "ERROR:") > 0) {
@@ -1442,24 +1537,24 @@ psql_include() {
 run_test_wrapper() {
     local wrapper="$1"
     set +e
-    _WRAPPER_OUTPUT=$($DBPSQLFILE -X -f "$wrapper" 2>&1)
+    _WRAPPER_OUTPUT=$($DBPSQLFILE -X "${PSQL_VARIABLES[@]}" -f "$wrapper" 2>&1)
     _WRAPPER_CODE=$?
     set -e
     _WRAPPER_OUTPUT="${_WRAPPER_OUTPUT//$'\r'/}"
     rm -f "$wrapper"
 }
 
-# Classify output lines; sets _C_TAGGED and _C_PASS / _C_FAIL / _C_SKIP / _C_ERR
+# Classify output lines; sets _C_TAGGED and _C_PASS / _C_FAIL / _C_SKIP / _C_KNOWN / _C_ERR
 classify_test_output() {
     local output="$1"
     if [[ -z "$output" ]]; then
         _C_TAGGED=""
-        _C_PASS=0; _C_FAIL=0; _C_SKIP=0; _C_ERR=0
+        _C_PASS=0; _C_FAIL=0; _C_SKIP=0; _C_KNOWN=0; _C_ERR=0
         return 0
     fi
     _C_TAGGED=$(printf '%s\n' "$output" | awk "$_DEBEE_CLASSIFY_AWK")
-    read -r _C_PASS _C_FAIL _C_SKIP _C_ERR < <(printf '%s\n' "$_C_TAGGED" | awk -F'\t' \
-        '{c[$1]++} END {printf "%d %d %d %d\n", c["P"], c["F"], c["S"], c["E"]}')
+    read -r _C_PASS _C_FAIL _C_SKIP _C_KNOWN _C_ERR < <(printf '%s\n' "$_C_TAGGED" | awk -F'\t' \
+        '{c[$1]++} END {printf "%d %d %d %d %d\n", c["P"], c["F"], c["S"], c["K"], c["E"]}')
 }
 
 # Verbose: every line, coloured. Otherwise only FAIL / ERROR lines. $1 = tagged lines
@@ -1476,7 +1571,7 @@ print_test_lines() {
             continue
         elif [[ "$kind" == "P" ]]; then
             printf "  ${GREEN}%s${NC}\n" "$line"
-        elif [[ "$kind" == "S" ]]; then
+        elif [[ "$kind" == "S" || "$kind" == "K" ]]; then
             printf "  ${YELLOW}%s${NC}\n" "$line"
         else
             printf '  %s\n' "$line"
@@ -1485,7 +1580,7 @@ print_test_lines() {
 }
 
 # Run one SQL test file in its own psql session (helpers + search_path first).
-# Sets _TEST_RESULT_PASSED / _PASS_COUNT / _FAIL_COUNT / _SKIP_COUNT / _ERROR_COUNT / _ERROR
+# Sets _TEST_RESULT_PASSED / _PASS_COUNT / _FAIL_COUNT / _SKIP_COUNT / _KNOWN_COUNT / _ERROR_COUNT / _ERROR
 invoke_test_sql_file() {
     local file_path="$1"
     local wrapper
@@ -1500,6 +1595,7 @@ invoke_test_sql_file() {
     _TEST_RESULT_PASS_COUNT=$_C_PASS
     _TEST_RESULT_FAIL_COUNT=$_C_FAIL
     _TEST_RESULT_SKIP_COUNT=$_C_SKIP
+    _TEST_RESULT_KNOWN_COUNT=$_C_KNOWN
     _TEST_RESULT_ERROR_COUNT=$_C_ERR
     _TEST_RESULT_ERROR=false
     [[ $_WRAPPER_CODE -ne 0 ]] && _TEST_RESULT_ERROR=true
@@ -1520,6 +1616,7 @@ invoke_suite_transaction() {
     _SUITE_PASS_COUNT=0
     _SUITE_FAIL_COUNT=0
     _SUITE_SKIP_COUNT=0
+    _SUITE_KNOWN_COUNT=0
     _SUITE_ERROR_COUNT=0
     _SUITE_ERROR=false
 
@@ -1582,6 +1679,7 @@ invoke_suite_transaction() {
         _SUITE_PASS_COUNT=$((_SUITE_PASS_COUNT + _C_PASS))
         _SUITE_FAIL_COUNT=$((_SUITE_FAIL_COUNT + _C_FAIL))
         _SUITE_SKIP_COUNT=$((_SUITE_SKIP_COUNT + _C_SKIP))
+        _SUITE_KNOWN_COUNT=$((_SUITE_KNOWN_COUNT + _C_KNOWN))
         _SUITE_ERROR_COUNT=$((_SUITE_ERROR_COUNT + _C_ERR))
         if [[ "$TEST_VERBOSE" == true || $_C_FAIL -gt 0 || $_C_ERR -gt 0 ]]; then
             if [[ "$section_name" != "(preamble)" ]] && { [[ "$TEST_VERBOSE" == true ]] || [[ -n "${sections[$section_name]}" ]]; }; then
@@ -1621,6 +1719,7 @@ run_suite_files() {
             _SUITE_PASS_COUNT=$((_SUITE_PASS_COUNT + _TEST_RESULT_PASS_COUNT))
             _SUITE_FAIL_COUNT=$((_SUITE_FAIL_COUNT + _TEST_RESULT_FAIL_COUNT))
             _SUITE_SKIP_COUNT=$((_SUITE_SKIP_COUNT + _TEST_RESULT_SKIP_COUNT))
+            _SUITE_KNOWN_COUNT=$((_SUITE_KNOWN_COUNT + _TEST_RESULT_KNOWN_COUNT))
             _SUITE_ERROR_COUNT=$((_SUITE_ERROR_COUNT + _TEST_RESULT_ERROR_COUNT))
         fi
         if [[ "$_TEST_RESULT_PASSED" == false ]]; then
@@ -1745,6 +1844,7 @@ invoke_suite_test() {
         _SUITE_PASS_COUNT=0
         _SUITE_FAIL_COUNT=0
         _SUITE_SKIP_COUNT=0
+    _SUITE_KNOWN_COUNT=0
         _SUITE_ERROR_COUNT=0
         _SUITE_ERROR=false
         if [[ "$_M_ISOLATION" == "database" ]]; then
@@ -1929,7 +2029,7 @@ run_tests() {
     load_test_manifest "-"
     local flat_helpers="$_M_HELPERS" flat_search_path="$_M_SEARCH_PATH"
 
-    local all_pass=() all_fail=() all_skip=() all_err_count=() all_error=() all_passed=() all_is_suite=()
+    local all_pass=() all_fail=() all_skip=() all_known=() all_err_count=() all_error=() all_passed=() all_is_suite=()
     for i in "${!item_types[@]}"; do
         if [[ "${item_types[$i]}" == "file" ]]; then
             _M_HELPERS="$flat_helpers"
@@ -1938,6 +2038,7 @@ run_tests() {
             all_pass+=("$_TEST_RESULT_PASS_COUNT")
             all_fail+=("$_TEST_RESULT_FAIL_COUNT")
             all_skip+=("$_TEST_RESULT_SKIP_COUNT")
+            all_known+=("$_TEST_RESULT_KNOWN_COUNT")
             all_err_count+=("$_TEST_RESULT_ERROR_COUNT")
             all_error+=("$_TEST_RESULT_ERROR")
             all_passed+=("$_TEST_RESULT_PASSED")
@@ -1947,6 +2048,7 @@ run_tests() {
             all_pass+=("$_SUITE_PASS_COUNT")
             all_fail+=("$_SUITE_FAIL_COUNT")
             all_skip+=("$_SUITE_SKIP_COUNT")
+            all_known+=("$_SUITE_KNOWN_COUNT")
             all_err_count+=("$_SUITE_ERROR_COUNT")
             all_error+=("$_SUITE_ERROR")
             all_passed+=("$_SUITE_PASSED")
@@ -1955,13 +2057,14 @@ run_tests() {
     done
 
     # Summary
-    local total_pass=0 total_fail=0 total_skip=0 total_errors=0
+    local total_pass=0 total_fail=0 total_skip=0 total_known=0 total_errors=0
     local suite_passed_count=0 suite_failed_count=0
     local file_passed_count=0 file_failed_count=0
     for i in "${!all_passed[@]}"; do
         total_pass=$((total_pass + all_pass[i]))
         total_fail=$((total_fail + all_fail[i]))
         total_skip=$((total_skip + all_skip[i]))
+        total_known=$((total_known + all_known[i]))
         # psql errors that are not FAIL assertions, plus runs that died without any counted line
         total_errors=$((total_errors + all_err_count[i]))
         if [[ "${all_error[$i]}" == true && ${all_err_count[$i]} -eq 0 && ${all_fail[$i]} -eq 0 ]]; then
@@ -1992,6 +2095,9 @@ run_tests() {
     fi
     if [[ $total_skip -gt 0 ]] && [[ "$SILENT" != true ]]; then
         printf "${YELLOW}%s${NC}\n" "SKIPPED: $total_skip"
+    fi
+    if [[ $total_known -gt 0 ]] && [[ "$SILENT" != true ]]; then
+        printf "${YELLOW}%s${NC}\n" "KNOWN ISSUES: $total_known"
     fi
     if [[ $total_errors -gt 0 ]]; then
         print_error "ERRORS: $total_errors"
@@ -2026,7 +2132,7 @@ Options:
                                (recreateDatabase, restoreDatabase, updateDatabase,
                                 preUpdateScripts, postUpdateScripts, prepareVersionTable,
                                 execSql, runTests, fullService, updateDebee)
-                               Default: fullService
+                               Default: DBOPERATIONS from the env file, else fullService
     -s, --start-number NUM     Starting migration file number (default: -1 for all)
     -n, --end-number NUM       Ending migration file number (default: -1 for all)
     --sql-file FILE            SQL file to execute (for execSql operation)
@@ -2043,6 +2149,8 @@ Options:
     -V, --version              Print version and exit
     -h, --help                 Show this help message
     --llm                      Print full CLI reference for LLM/AI assistants and exit
+    --print-env                Print the loaded settings with their file (passwords masked) and exit
+    --export-env               Print the loaded settings as KEY=value lines (for other scripts) and exit
 
 Examples:
     $0 -e prod -o fullService
@@ -2088,7 +2196,7 @@ Run from the directory that holds your .env file, migration files (NNN_*.sql), a
 recreate script, backup file, tests/ folder, and extract-db-objects.py. Migration files and tests
 are discovered relative to the current working directory.
 
-OPERATIONS  (comma-separated; default: fullService)
+OPERATIONS  (comma-separated; default: DBOPERATIONS from the env file, else fullService)
 
   recreateDatabase     Drop and recreate the target DB by running the SQL script in DBRECREATESCRIPT,
                        connected to DBCONNECTDB. Destructive.
@@ -2113,6 +2221,8 @@ OPERATIONS  (comma-separated; default: fullService)
                        (test_popup_*), an exact name, @group (tests.json "groups"), suite/file
                        (one suite file plus the suite's setup + cleanup) or !term to exclude.
                        A filter that matches nothing, or an unknown @group, exits 1.
+                       A check that fails on a known, unfixed bug: pg_temp.known_issue(issue, sql, msg)
+                       reports KNOWN ISSUE (counted, not a failure); a FAIL once it passes.
   fullService          recreateDatabase + restoreDatabase + preUpdateScripts + updateDatabase +
                        postUpdateScripts, in sequence. Destructive - recreates and restores the DB.
   updateDebee          Update debee itself in the current folder from its releases (the latest, or
@@ -2134,7 +2244,7 @@ MIGRATION FILE NAMING
 
 OPTIONS  (PowerShell / Bash + Python)
 
-  -Operations        / -o, --operations      Comma-separated operations (default fullService)
+  -Operations        / -o, --operations      Comma-separated operations (default DBOPERATIONS, else fullService)
   -Environment       / -e, --environment      Load debee.<name>.env instead of debee.env
   -UpdateStartNumber / -s, --start-number     First migration number (default: env DBUPDATESTARTNUMBER, else all)
   -UpdateEndNumber   / -n, --end-number       Last migration number  (default: env DBUPDATEENDNUMBER, else all)
@@ -2149,12 +2259,18 @@ OPTIONS  (PowerShell / Bash + Python)
   -Version, -V       / -V, --version          Print version and exit
   -Help, -h          / -h, --help             Show short help
   -Llm               / --llm                  Print this reference document
+  -PrintEnv          / --print-env            Print the loaded settings with their file (passwords masked), exit
+  -ExportEnv         / --export-env           Print the loaded settings as KEY=value lines (for other scripts), exit
 
 ENVIRONMENT FILES  (loaded from the current directory)
 
   With -Environment/-e NAME:  debee.<NAME>.env   then  .debee.<NAME>.env   (local overrides, gitignored)
   Without an environment:     debee.env          then  .debee.env
   The base file must exist; the .local file is optional and layered on top (later wins).
+  DEBEEBASEENV=<file> in an env file loads that file first (its own DEBEEBASEENV before it, any depth):
+    debee.env -> debee.test.env -> debee.gcp-test.env -> .debee.gcp-test.env   (later wins)
+  Only the chosen environment's local file is read, never the local files of its bases. A loop or a
+  missing base stops the run. Any setting can be overridden; an empty value clears it.
 
 ENVIRONMENT VARIABLES
 
@@ -2169,6 +2285,8 @@ ENVIRONMENT VARIABLES
     DBBACKUPTYPE          Backup format: custom (default) / dir / file
     DBRESTOREJOBCOUNT     Parallel pg_restore jobs (-j)
     DBCREATEONRESTORE     true -> create the DB before restoring
+  Operations:
+    DBOPERATIONS          Operations to run when -o/-Operations is not given (default fullService)
   Migrations:
     DBUPDATESTARTNUMBER   Default start number when -s/-UpdateStartNumber not given
     DBUPDATEENDNUMBER     Default end number when -n/-UpdateEndNumber not given
@@ -2183,9 +2301,13 @@ ENVIRONMENT VARIABLES
   Tooling / safety:
     DBPSQLFILE            psql binary/path (default psql)
     DBPGRESTOREFILE       pg_restore binary/path (default pg_restore)
+    DBPSQLVARS            Semicolon list of settings passed to every SQL file as psql variables
+                          (next to DBDESTDB and DBENVIRONMENT, always passed; never a *PASSWORD*)
     DBPRODENVIRONMENT     true -> require typed 'yes' confirmation before running (bypass with -Yes/-y)
   Tests:
     DBTESTSDIR            Folder with the runTests tests (default tests)
+  Env files:
+    DEBEEBASEENV          Env file this one builds on (loaded first; see ENVIRONMENT FILES)
   Self-update (updateDebee):
     DEBEESCRIPTS          Scripts to install: ps1;sh;py (default: the ones in the folder)
     DEBEEFEATURES         NAME:on|off;... (default all on): AI (debee/ai), VERSIONTABLE
@@ -2193,6 +2315,14 @@ ENVIRONMENT VARIABLES
                           DOCS (debee/docs, README, CHANGELOG, release notes, example tests)
     DEBEEUPDATECHECK      daily "debee X is available" line, on a terminal only; true -> also without one, false -> never (skipped with -q or CI set)
     DEBEEUPDATEURL        Release source, URL or local folder (default https://github.com/KeenMate/debee/releases)
+
+PSQL VARIABLES
+
+  Every SQL file debee runs (recreate, migrations, pre/post-update, execSql, tests) gets the psql
+  variables DBDESTDB, DBENVIRONMENT (the -e name, empty without one) and the settings named in
+  DBPSQLVARS, so one script serves every environment:
+    create database :"DBDESTDB";   grant usage on schema app to :"DBAPPROLE";
+  Variables are not expanded inside quoted literals or dollar-quoted bodies (DO blocks, functions).
 
 PRODUCTION CONFIRMATION
 
@@ -2220,6 +2350,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         -o|--operations)
             IFS=',' read -ra OPERATIONS <<< "$2"
+            OPERATIONS_GIVEN=true
             shift 2
             ;;
         -s|--start-number)
@@ -2270,6 +2401,16 @@ while [[ $# -gt 0 ]]; do
             show_usage
             exit 0
             ;;
+        --print-env)
+            SHOW_ENV="print"
+            SILENT=true
+            shift
+            ;;
+        --export-env)
+            SHOW_ENV="export"
+            SILENT=true
+            shift
+            ;;
         --llm)
             show_llm
             exit 0
@@ -2284,14 +2425,6 @@ done
 
 # Main execution
 
-if [[ " ${OPERATIONS[*]} " == *" updateDebee "* && ${#OPERATIONS[@]} -gt 1 ]]; then
-    print_error "updateDebee runs on its own, without other operations"
-    exit 1
-fi
-if [[ " ${OPERATIONS[*]} " != *" updateDebee "* ]]; then
-    [[ -n "$TO_VERSION" ]] && print_warning "--to-version only applies to updateDebee, ignored"
-    [[ "$FORCE" == true ]] && print_warning "--force only applies to updateDebee, ignored"
-fi
 
 # Define environment file paths
 if [[ -n "$ENVIRONMENT" ]]; then
@@ -2308,12 +2441,34 @@ if [[ ! -f "$ENV_FILE" ]]; then
     exit 1
 fi
 
-# Load environment files
-prepare_environment "$ENV_FILE"
+# Load environment files: the DEBEEBASEENV chain root first, then the chosen file
+resolve_env_chain "$ENV_FILE" || exit 1
+for _env_file in "${_ENV_CHAIN[@]}"; do
+    prepare_environment "$_env_file"
+done
 
 # Load local environment file if it exists
 if [[ -f "$LOCAL_ENV_FILE" ]]; then
     prepare_environment "$LOCAL_ENV_FILE"
+fi
+
+if [[ -n "$SHOW_ENV" ]]; then
+    print_env
+    exit 0
+fi
+
+# Operations: -o wins, then DBOPERATIONS, then fullService
+if [[ "$OPERATIONS_GIVEN" != true && -n "${DBOPERATIONS// /}" ]]; then
+    IFS=',' read -ra OPERATIONS <<< "${DBOPERATIONS// /}"
+    print_info "Operations from DBOPERATIONS: $DBOPERATIONS"
+fi
+if [[ " ${OPERATIONS[*]} " == *" updateDebee "* && ${#OPERATIONS[@]} -gt 1 ]]; then
+    print_error "updateDebee runs on its own, without other operations"
+    exit 1
+fi
+if [[ " ${OPERATIONS[*]} " != *" updateDebee "* ]]; then
+    [[ -n "$TO_VERSION" ]] && print_warning "--to-version only applies to updateDebee, ignored"
+    [[ "$FORCE" == true ]] && print_warning "--force only applies to updateDebee, ignored"
 fi
 
 # Resolve migration range: CLI flags win; otherwise fall back to env vars loaded above.
@@ -2327,6 +2482,26 @@ fi
 # Set default tool paths if not defined
 : ${DBPSQLFILE:=psql}
 : ${DBPGRESTOREFILE:=pg_restore}
+
+# psql variables for every SQL file debee runs: DBDESTDB, DBENVIRONMENT (the -e name, empty without)
+# and the settings named in DBPSQLVARS, so one script can serve every environment (:"DBDESTDB")
+PSQL_VARIABLES=(-v "DBDESTDB=${DBDESTDB:-}" -v "DBENVIRONMENT=$ENVIRONMENT")
+IFS=';' read -ra _psql_variable_names <<< "${DBPSQLVARS:-}"
+for _name in "${_psql_variable_names[@]}"; do
+    _name="${_name#"${_name%%[![:space:]]*}"}"
+    _name="${_name%"${_name##*[![:space:]]}"}"
+    if [[ -z "$_name" ]]; then
+        continue
+    elif [[ ! "$_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        print_warning "DBPSQLVARS: invalid name '$_name', skipped"
+    elif [[ "${_name^^}" == *PASSWORD* ]]; then
+        print_warning "DBPSQLVARS: $_name not passed, passwords stay out of the psql command line"
+    elif [[ -z "${_ENV_FILE_KEYS[$_name]+x}" ]]; then
+        print_warning "DBPSQLVARS: $_name is not set in the environment files, skipped"
+    else
+        PSQL_VARIABLES+=(-v "$_name=${!_name}")
+    fi
+done
 
 # Production confirmation
 confirm_production() {

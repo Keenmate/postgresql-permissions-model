@@ -52,6 +52,8 @@ DBPOSTUPDATESCRIPTS → configuration.txt, operations.txt
 DBPREUPDATESCRIPTS → configuration.txt, operations.txt
 DBPRODENVIRONMENT → configuration.txt, operations.txt
 DBPSQLFILE → configuration.txt
+DBOPERATIONS (default operations) → operations.txt, configuration.txt
+DBPSQLVARS, DBENVIRONMENT (psql variables) → configuration.txt
 DBRECREATESCRIPT → configuration.txt, operations.txt
 DBRESTOREJOBCOUNT → configuration.txt
 DBUPDATEENDNUMBER → configuration.txt, operations.txt
@@ -98,6 +100,10 @@ J
 -
 JSON output → version-table.txt
 
+K
+-
+Known issues (pg_temp.known_issue, KNOWN ISSUES) → testing.txt
+
 L
 -
 --llm → cross-platform.txt
@@ -129,6 +135,7 @@ PGPASSWORD → configuration.txt
 PGPORT → configuration.txt
 PGUSER → configuration.txt
 Philosophy → overview.txt
+psql variables (:"DBDESTDB" in scripts) → configuration.txt
 postUpdateScripts → operations.txt
 PowerShell → cross-platform.txt
 preUpdateScripts → operations.txt

@@ -37,6 +37,23 @@ Debee provides composable operations that can be run individually or combined. E
 python debee.py -o fullService
 ```
 
+### Default Operations per Environment
+
+Without `-o` / `-Operations`, debee runs `DBOPERATIONS` from the env file, or `fullService` when it is
+not set (`debee.ps1` shows its help instead). An environment that should never run migrations — a
+copy of production restored for testing, say — names its steps instead of disabling migrations with
+an impossible `DBUPDATESTARTNUMBER`:
+
+```bash
+# debee.uat.env
+DBOPERATIONS=recreateDatabase,restoreDatabase,postUpdateScripts
+```
+
+```bash
+./debee.sh -e uat                        # recreate, restore, post-update
+./debee.sh -e uat -o updateDatabase      # -o still wins
+```
+
 ## The fullService Flow
 
 When you run `fullService`, debee executes this sequence:

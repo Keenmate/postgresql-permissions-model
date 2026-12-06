@@ -112,13 +112,20 @@ On PG < 13: "debee: test helpers need PostgreSQL 13+, not loaded".
   pg_temp.fail(msg) / pass(msg) / skip(msg)
   pg_temp.ctx_set(key, value)                   session setting debee_ctx.<key>
   pg_temp.ctx_get(key) -> text, ctx_int, ctx_bigint, ctx_bool, ctx_date, ctx_jsonb
-                                                FAIL if key never set
+                                                FAIL if key never set (e.g. a suite/file filter
+                                                skipped the file that sets it)
+  pg_temp.known_issue(issue, sql, msg)          known, unfixed bug: sql runs in a subtransaction;
+                                                fails -> "KNOWN ISSUE: msg (issue: failure)", counted
+                                                as KNOWN ISSUES, not a failure; passes -> FAIL
+                                                ("passes now: remove its pg_temp.known_issue wrapper").
+                                                Use it instead of skip() for bugs.
 Failure message format: "  FAIL: <msg> (expected X, got Y)".
 The helper SQL is embedded byte-identical in all three scripts (DEBEE_TEST_HELPERS_SQL).
 
 RESULT DETECTION
 ----------------
 Per output line, at most one result, whole words only:
+  KNOWN  line has "KNOWN ISSUE:" (checked first)
   FAIL   line has word FAIL
   ERROR  line has "ERROR:" but no FAIL (SQL error that is not an assertion)
   SKIP   line has word SKIP
@@ -127,7 +134,7 @@ Ignored: psql:file:line: prefix; CONTEXT:/QUERY:/STATEMENT:/HINT:/LINE n:/SQL st
 SQL function "/PL/pgSQL function /caret lines (they echo SQL source).
 PASSWORD, BYPASS, FAILED do not count. SELECT result rows with "PASS: ..." count.
 Item passes: no FAIL, no ERROR, psql exit 0.
-Summary: PASSED / FAILED / SKIPPED (if >0) / ERRORS (if >0) / Total / Suites / Files.
+Summary: PASSED / FAILED / SKIPPED (if >0) / KNOWN ISSUES (if >0) / ERRORS (if >0) / Total / Suites / Files.
 
 OUTPUT MODES
 ------------

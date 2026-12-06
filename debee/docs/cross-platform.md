@@ -58,6 +58,8 @@ All implementations also require PostgreSQL client tools (`psql`, `pg_restore`) 
   [-Version] [-V]               # Print version and exit
   [-Help] [-h] [-?]             # Show help and exit
   [-Llm]                        # Print full CLI reference for LLM/AI assistants
+  [-PrintEnv]                   # Print the loaded settings with their file (passwords masked)
+  [-ExportEnv]                  # Print the loaded settings as KEY=value lines
 ```
 
 > Unlike `debee.sh`/`debee.py`, `debee.ps1` has **no default operation** — running `.\debee.ps1` with no `-Operations` prints the help screen. Run `fullService` explicitly when you want the full pipeline.
@@ -92,6 +94,8 @@ All implementations also require PostgreSQL client tools (`psql`, `pg_restore`) 
   -V, --version               # Print version and exit
   -h, --help                  # Show help message
       --llm                   # Print full CLI reference for LLM/AI assistants
+      --print-env             # Print the loaded settings with their file (passwords masked)
+      --export-env            # Print the loaded settings as KEY=value lines
 ```
 
 **Examples:**
@@ -124,6 +128,8 @@ python debee.py [options]
   -V, --version               # Print version and exit
       --no-color              # Disable colored output (for CI/CD)
       --llm                   # Print full CLI reference for LLM/AI assistants
+      --print-env             # Print the loaded settings with their file (passwords masked)
+      --export-env            # Print the loaded settings as KEY=value lines
 ```
 
 **Examples:**
@@ -150,6 +156,8 @@ These flags behave identically across all three implementations:
 | `-V`, `--version` | `-Version`, `-V` | Print the orchestrator version (e.g. `1.5.0`) and exit. |
 | `-h`, `--help` | `-Help`, `-h`, `-?` | Show the help screen and exit. |
 | `--llm` | `-Llm` | Print a single self-contained CLI reference designed to be pasted into an LLM/AI assistant, then exit. |
+| `--print-env` | `-PrintEnv` | Print the settings the env files give (with the `DEBEEBASEENV` chain), sorted, with the file each came from; passwords masked. Runs nothing else. |
+| `--export-env` | `-ExportEnv` | Print the settings as `KEY=value` lines, passwords included, for other scripts. Runs nothing else. |
 
 The `--llm` output is byte-for-byte identical across `debee.ps1`, `debee.sh`, and `debee.py`.
 

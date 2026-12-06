@@ -4,21 +4,75 @@ Debee is entirely configuration-driven. All behavior is controlled through envir
 
 ## Environment File Loading
 
-Debee loads configuration from multiple files in order, with later files overriding earlier values:
+Debee loads two files, the second overriding the first:
 
-1. **`debee.env`** — Main configuration (committed to version control)
-2. **`.debee.env`** — Local overrides (gitignored, for developer-specific settings)
-3. **`debee.<environment>.env`** — Environment-specific overrides (when `-e`/`--environment` is specified)
+| Run | Files |
+|---|---|
+| without `-e` | **`debee.env`** (committed), then **`.debee.env`** (local overrides, gitignored) |
+| with `-e <name>` | **`debee.<name>.env`** (committed), then **`.debee.<name>.env`** (local overrides, gitignored) |
 
-### Example
+The first file must exist; the local one is optional. An environment file is complete on its own:
+with `-e staging`, `debee.env` is **not** read.
 
 ```bash
-# Load base config only
-./debee.sh -o updateDatabase
-
-# Load base config + staging overrides (debee.staging.env)
-./debee.sh -e staging -o updateDatabase
+./debee.sh -o updateDatabase              # debee.env + .debee.env
+./debee.sh -e staging -o updateDatabase   # debee.staging.env + .debee.staging.env
 ```
+
+Settings that decide *what runs* (scripts, operations, ranges) belong in the committed file, so every
+developer and the CI do the same thing; the local file is for credentials and machine paths.
+
+### Building on Another Env File (`DEBEEBASEENV`)
+
+An environment that differs from another in a few settings names that file and keeps only the
+differences:
+
+```bash
+# debee.gcp-test.env
+DEBEEBASEENV=debee.env
+
+DBDESTDB=dhub_test
+DBCREATEONRESTORE=false
+DBPOSTUPDATESCRIPTS=./99_fix_permissions.sql
+```
+
+`./debee.sh -e gcp-test` loads `debee.env`, then `debee.gcp-test.env`, then `.debee.gcp-test.env`;
+later files win.
+
+- **Any depth**: a base can name its own base (`debee.env` → `debee.test.env` → `debee.gcp-test.env`);
+  the chain loads root first. One base per file.
+- **Any setting** can be overridden (`PG*`, `DB*`, `DEBEE*`, your own); an empty value clears one
+  (`DBPOSTUPDATESCRIPTS=`).
+- **Only the chosen environment's local file** is read. `.debee.env` (your local password and host for
+  the base) never reaches `-e gcp-test`.
+- A **loop** (`a` → `b` → `a`) or a **missing base** stops the run before anything runs.
+- Opt-in: without `DEBEEBASEENV` an env file stays complete on its own, so a prod file can't inherit a
+  dev backup or recreate script by accident.
+
+### Seeing the Result (`--print-env`, `--export-env`)
+
+```
+$ ./debee.sh -e gcp-test --print-env
+Environment files: debee.env -> debee.gcp-test.env -> .debee.gcp-test.env
+DBCONNECTDB=postgres  (debee.env)
+DBDESTDB=dhub_test  (debee.gcp-test.env)
+PGHOST=10.20.0.15  (.debee.gcp-test.env)
+PGPASSWORD=********  (.debee.gcp-test.env)
+```
+
+`--print-env` (`-PrintEnv`) lists every setting the env files give, sorted, with the file it came from;
+names containing `PASSWORD` are masked. `--export-env` (`-ExportEnv`) prints only `KEY=value` lines,
+passwords included, for scripts that need the same connection (a migration toolkit, a CI step):
+
+```bash
+while IFS='=' read -r key value; do export "$key=$value"; done < <(./debee.sh -e gcp-test --export-env)
+```
+
+```powershell
+.\debee.ps1 -Environment gcp-test -ExportEnv | ForEach-Object { $k, $v = $_ -split '=', 2; Set-Item "Env:$k" $v }
+```
+
+Both run nothing else and need no database.
 
 ## Environment Variables Reference
 
@@ -40,6 +94,14 @@ Debee loads configuration from multiple files in order, with later files overrid
 |----------|---------|---------|
 | `DBPSQLFILE` | Path to psql executable | `psql` |
 | `DBPGRESTOREFILE` | Path to pg_restore executable | `pg_restore` |
+
+### Operations and psql Variables
+
+| Variable | Purpose | Example |
+|----------|---------|---------|
+| `DBOPERATIONS` | Operations a run without `-o` / `-Operations` performs (default `fullService`; `debee.ps1` shows its help instead) | `recreateDatabase,restoreDatabase,postUpdateScripts` |
+| `DBPSQLVARS` | Settings passed to every SQL file as psql variables, next to `DBDESTDB` and `DBENVIRONMENT` ([below](#psql-variables)) | `DBAPPROLE;DBOWNER` |
+| `DEBEEBASEENV` | Env file this one builds on, loaded first ([above](#building-on-another-env-file-debeebaseenv)) | `debee.env` |
 
 ### Script Paths
 
@@ -103,6 +165,34 @@ See [Testing](testing.md).
 | `DEBEEUPDATEURL` | Release source: a URL with GitHub's release paths or a local folder (default `https://github.com/KeenMate/debee/releases`) | `\\fileserver\debee-releases` |
 
 See [Updating](updating.md).
+
+## psql Variables
+
+Every SQL file debee runs — the recreate script, a plain-SQL restore, migrations, pre/post-update
+scripts, `execSql` and the tests — gets these psql variables:
+
+| Variable | Value |
+|---|---|
+| `DBDESTDB` | the target database |
+| `DBENVIRONMENT` | the `-e` name (empty without one) |
+| each name in `DBPSQLVARS` | that setting from the env files |
+
+So one script serves every environment instead of a copy per database or role:
+
+```sql
+-- 00_recreate_database.sql
+drop database if exists :"DBDESTDB";
+create database :"DBDESTDB";
+
+-- 99_fix_permissions.sql (DBPSQLVARS=DBAPPROLE, DBAPPROLE=myapp_app in each env file)
+grant usage on schema app to :"DBAPPROLE";
+```
+
+`:"name"` quotes an identifier, `:'name'` a literal. psql does not expand variables inside quoted
+literals or dollar-quoted bodies (`DO` blocks, functions): pass the value
+in with `select set_config('myapp.role', :'DBAPPROLE', false);` and read `current_setting('myapp.role')` there. A name with `PASSWORD` in it is never passed (the
+command line of a process is visible to other users of the machine); a name not set in the env files
+is skipped with a warning.
 
 ## Local Overrides Pattern
 

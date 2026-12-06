@@ -36,6 +36,12 @@ Python:
   python debee.py -o restoreDatabase,updateDatabase
   python debee.py -o fullService
 
+Default without -o / -Operations: DBOPERATIONS from the env file (comma list), else fullService
+(debee.ps1 shows its help instead). Name an environment's steps there rather than disabling
+migrations with an impossible DBUPDATESTARTNUMBER:
+  DBOPERATIONS=recreateDatabase,restoreDatabase,postUpdateScripts      # debee.uat.env
+  ./debee.sh -e uat          -> those three;   ./debee.sh -e uat -o updateDatabase -> -o wins
+
 FULLSERVICE FLOW
 ----------------
 When you run fullService, debee executes in this exact order:

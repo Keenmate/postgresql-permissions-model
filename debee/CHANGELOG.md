@@ -5,6 +5,23 @@ All notable changes to the PostgreSQL database migration tools will be documente
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-06
+
+### Added
+- **`pg_temp.known_issue(issue, sql, msg)`** test helper for a check that fails because of a known, unfixed bug. The check runs in a subtransaction; when it fails, the line `KNOWN ISSUE: msg (issue: failure)` is printed and counted on a new summary line `KNOWN ISSUES: n`, and the run does not fail. Once the check passes, it is a `FAIL` ("passes now: remove its pg_temp.known_issue wrapper"), so a fixed bug can't stay marked. Use it instead of `skip()`, which hid such bugs like a missing feature. Scenario `runtests-known-issue`.
+- **psql variables in every SQL file debee runs**: the recreate script, a plain-SQL restore, migrations, pre/post-update scripts, `execSql` and the tests get `DBDESTDB`, `DBENVIRONMENT` (the `-e` name, empty without one) and the settings named in the new **`DBPSQLVARS`** (`DBAPPROLE;DBOWNER`). One recreate or permissions script now serves every environment (`create database :"DBDESTDB"`) instead of a copy per database or role. Names with `PASSWORD` are never passed; names not set in the env files are skipped with a warning. Scenario `psql-variables`.
+- **`DBOPERATIONS`**: the operations a run without `-o` / `-Operations` performs (default `fullService`; `debee.ps1` still shows its help when neither is given). An environment names its steps (`recreateDatabase,restoreDatabase,postUpdateScripts`) instead of disabling migrations with an impossible `DBUPDATESTARTNUMBER`. Scenario `default-operations`.
+
+- **`DEBEEBASEENV`**: an env file names the env file it builds on and keeps only its differences (`DEBEEBASEENV=debee.env` in `debee.gcp-test.env`). Bases chain to any depth and load root first, then the chosen file, then the chosen environment's local file; the local files of the bases are never read, so `.debee.env`'s password can't reach another environment. Any setting can be overridden, an empty value clears one; a loop or a missing base stops the run. Opt-in: a file without it stays complete on its own. Scenario `env-base`.
+- **`--print-env` / `-PrintEnv`** lists the settings the env files give, sorted, with the file each came from (passwords masked); **`--export-env` / `-ExportEnv`** prints them as `KEY=value` lines for other scripts (migration toolkits, CI steps) so they stop copying debee's env loading. Both run nothing else and need no database.
+
+### Changed
+- `pg_temp.ctx_get` on a key that was never set adds "(a suite/file filter skips the files that set it?)" to its `FAIL`: running one file of a suite skips the earlier files that set the context.
+
+### Fixed
+- **Documentation of the env file loading order** (`docs/configuration.md`, `ai/configuration.txt`): with `-e NAME` debee reads `debee.NAME.env` and `.debee.NAME.env` only, not `debee.env` first; the docs said it layered all three. The scripts and `--llm` were right.
+- **`debee.py` no longer crashes on output its console code page can't show.** With output redirected on Windows (a pipe, a file, an AI agent) Python writes cp1252, and a test failure or psql message with `č` / `Č` ended `runTests` with `UnicodeEncodeError` before the summary. Such characters are now printed as `?`. Scenario `runtests-unicode`.
+
 ## [1.5.1] - 2026-12-05
 
 ### Changed

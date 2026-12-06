@@ -21,6 +21,10 @@ param (
 	[string]$ToVersion,
 	[Parameter(ParameterSetName = "Run")]
 	[switch]$Force,
+	[Parameter(ParameterSetName = "Run")]
+	[switch]$PrintEnv,
+	[Parameter(ParameterSetName = "Run")]
+	[switch]$ExportEnv,
 	[Parameter(Mandatory = $true, ParameterSetName = "Version")]
 	[Alias("V")]
 	[switch]$Version,
@@ -31,7 +35,7 @@ param (
 	[switch]$Help
 )
 
-$DebeeVersion = "1.5.1"
+$DebeeVersion = "1.6.0"
 
 function Show-DebeeHelp {
 	Write-Host ""
@@ -79,6 +83,8 @@ function Show-DebeeHelp {
 	Write-Host "    -Version, -V                 Print version and exit"
 	Write-Host "    -Help, -h                    Show this help"
 	Write-Host "    -Llm                         Print full CLI reference for LLM/AI assistants and exit"
+	Write-Host "    -PrintEnv                    Print the loaded settings with their file (passwords masked) and exit"
+	Write-Host "    -ExportEnv                   Print the loaded settings as KEY=value lines (for other scripts) and exit"
 	Write-Host ""
 	Write-Host "  Examples:"
 	Write-Host "    .\debee.ps1 -Operations execSql -Sql ""SELECT 1;"""
@@ -114,7 +120,7 @@ Run from the directory that holds your .env file, migration files (NNN_*.sql), a
 recreate script, backup file, tests/ folder, and extract-db-objects.py. Migration files and tests
 are discovered relative to the current working directory.
 
-OPERATIONS  (comma-separated; default: fullService)
+OPERATIONS  (comma-separated; default: DBOPERATIONS from the env file, else fullService)
 
   recreateDatabase     Drop and recreate the target DB by running the SQL script in DBRECREATESCRIPT,
                        connected to DBCONNECTDB. Destructive.
@@ -139,6 +145,8 @@ OPERATIONS  (comma-separated; default: fullService)
                        (test_popup_*), an exact name, @group (tests.json "groups"), suite/file
                        (one suite file plus the suite's setup + cleanup) or !term to exclude.
                        A filter that matches nothing, or an unknown @group, exits 1.
+                       A check that fails on a known, unfixed bug: pg_temp.known_issue(issue, sql, msg)
+                       reports KNOWN ISSUE (counted, not a failure); a FAIL once it passes.
   fullService          recreateDatabase + restoreDatabase + preUpdateScripts + updateDatabase +
                        postUpdateScripts, in sequence. Destructive - recreates and restores the DB.
   updateDebee          Update debee itself in the current folder from its releases (the latest, or
@@ -160,7 +168,7 @@ MIGRATION FILE NAMING
 
 OPTIONS  (PowerShell / Bash + Python)
 
-  -Operations        / -o, --operations      Comma-separated operations (default fullService)
+  -Operations        / -o, --operations      Comma-separated operations (default DBOPERATIONS, else fullService)
   -Environment       / -e, --environment      Load debee.<name>.env instead of debee.env
   -UpdateStartNumber / -s, --start-number     First migration number (default: env DBUPDATESTARTNUMBER, else all)
   -UpdateEndNumber   / -n, --end-number       Last migration number  (default: env DBUPDATEENDNUMBER, else all)
@@ -175,12 +183,18 @@ OPTIONS  (PowerShell / Bash + Python)
   -Version, -V       / -V, --version          Print version and exit
   -Help, -h          / -h, --help             Show short help
   -Llm               / --llm                  Print this reference document
+  -PrintEnv          / --print-env            Print the loaded settings with their file (passwords masked), exit
+  -ExportEnv         / --export-env           Print the loaded settings as KEY=value lines (for other scripts), exit
 
 ENVIRONMENT FILES  (loaded from the current directory)
 
   With -Environment/-e NAME:  debee.<NAME>.env   then  .debee.<NAME>.env   (local overrides, gitignored)
   Without an environment:     debee.env          then  .debee.env
   The base file must exist; the .local file is optional and layered on top (later wins).
+  DEBEEBASEENV=<file> in an env file loads that file first (its own DEBEEBASEENV before it, any depth):
+    debee.env -> debee.test.env -> debee.gcp-test.env -> .debee.gcp-test.env   (later wins)
+  Only the chosen environment's local file is read, never the local files of its bases. A loop or a
+  missing base stops the run. Any setting can be overridden; an empty value clears it.
 
 ENVIRONMENT VARIABLES
 
@@ -195,6 +209,8 @@ ENVIRONMENT VARIABLES
     DBBACKUPTYPE          Backup format: custom (default) / dir / file
     DBRESTOREJOBCOUNT     Parallel pg_restore jobs (-j)
     DBCREATEONRESTORE     true -> create the DB before restoring
+  Operations:
+    DBOPERATIONS          Operations to run when -o/-Operations is not given (default fullService)
   Migrations:
     DBUPDATESTARTNUMBER   Default start number when -s/-UpdateStartNumber not given
     DBUPDATEENDNUMBER     Default end number when -n/-UpdateEndNumber not given
@@ -209,9 +225,13 @@ ENVIRONMENT VARIABLES
   Tooling / safety:
     DBPSQLFILE            psql binary/path (default psql)
     DBPGRESTOREFILE       pg_restore binary/path (default pg_restore)
+    DBPSQLVARS            Semicolon list of settings passed to every SQL file as psql variables
+                          (next to DBDESTDB and DBENVIRONMENT, always passed; never a *PASSWORD*)
     DBPRODENVIRONMENT     true -> require typed 'yes' confirmation before running (bypass with -Yes/-y)
   Tests:
     DBTESTSDIR            Folder with the runTests tests (default tests)
+  Env files:
+    DEBEEBASEENV          Env file this one builds on (loaded first; see ENVIRONMENT FILES)
   Self-update (updateDebee):
     DEBEESCRIPTS          Scripts to install: ps1;sh;py (default: the ones in the folder)
     DEBEEFEATURES         NAME:on|off;... (default all on): AI (debee/ai), VERSIONTABLE
@@ -219,6 +239,14 @@ ENVIRONMENT VARIABLES
                           DOCS (debee/docs, README, CHANGELOG, release notes, example tests)
     DEBEEUPDATECHECK      daily "debee X is available" line, on a terminal only; true -> also without one, false -> never (skipped with -q or CI set)
     DEBEEUPDATEURL        Release source, URL or local folder (default https://github.com/KeenMate/debee/releases)
+
+PSQL VARIABLES
+
+  Every SQL file debee runs (recreate, migrations, pre/post-update, execSql, tests) gets the psql
+  variables DBDESTDB, DBENVIRONMENT (the -e name, empty without one) and the settings named in
+  DBPSQLVARS, so one script serves every environment:
+    create database :"DBDESTDB";   grant usage on schema app to :"DBAPPROLE";
+  Variables are not expanded inside quoted literals or dollar-quoted bodies (DO blocks, functions).
 
 PRODUCTION CONFIRMATION
 
@@ -247,7 +275,102 @@ if ($Llm) {
 	exit 0
 }
 
-if ($Help -or -not $Operations) {
+# Environment files: debee.<name>.env + .debee.<name>.env, or debee.env + .debee.env
+if (-not [string]::IsNullOrWhiteSpace($Environment)) {
+	$envFilePath = "debee." + $Environment + ".env"
+	$localEnvFilePath = ".debee." + $Environment + ".env"
+}
+else {
+	$envFilePath = "debee.env"
+	$localEnvFilePath = ".debee.env"
+}
+
+# Keys loaded from the env files -> the file that set them last (DBPSQLVARS only passes these)
+$script:EnvFileKeys = @{}
+$script:EnvFiles = @()
+$script:CurrentEnvFile = ""
+if ($PrintEnv -or $ExportEnv) { $Silent = [switch]$true }
+
+# DEBEEBASEENV of an env file (the last one wins), quotes removed; empty when not set
+function Read-BaseEnv {
+	param([string]$Path)
+	$base = ""
+	foreach ($line in Get-Content -LiteralPath $Path) {
+		if ($line -match '^\s*DEBEEBASEENV\s*=(.*)$') {
+			$base = $Matches[1].Trim()
+			if ($base.Length -ge 2 -and $base[0] -eq $base[-1] -and ($base[0] -eq '"' -or $base[0] -eq "'")) {
+				$base = $base.Substring(1, $base.Length - 2)
+			}
+		}
+	}
+	return $base
+}
+
+# The env file and its DEBEEBASEENV parents, root first. $null (error printed) on a loop or a missing parent.
+function Get-EnvFileChain {
+	param([string]$Path)
+	$chain = [System.Collections.Generic.List[string]]::new()
+	$chain.Add($Path)
+	while ($true) {
+		$base = Read-BaseEnv -Path $chain[$chain.Count - 1]
+		if (-not $base) { break }
+		if ($chain.Contains($base)) {
+			Write-Host "Error: DEBEEBASEENV loop: $((@($chain) + $base) -join ' -> ')" -ForegroundColor Red
+			return $null
+		}
+		if (-not (Test-Path -LiteralPath $base -PathType Leaf)) {
+			Write-Host "Error: DEBEEBASEENV in $($chain[$chain.Count - 1]): $base not found" -ForegroundColor Red
+			return $null
+		}
+		$chain.Add($base)
+	}
+	$chain.Reverse()
+	return , [string[]]$chain.ToArray()
+}
+
+# -PrintEnv: the merged settings with the file each came from, passwords masked.
+# -ExportEnv: KEY=value lines in env file format, nothing else (for other scripts).
+function Write-DebeeEnv {
+	param([switch]$Export)
+	if (-not $Export) { Write-Output ("Environment files: " + ($script:EnvFiles -join " -> ")) }
+	$keys = [string[]]@($script:EnvFileKeys.Keys)
+	[Array]::Sort($keys, [StringComparer]::Ordinal)
+	foreach ($key in $keys) {
+		$value = [string][System.Environment]::GetEnvironmentVariable($key)
+		if ($Export) {
+			Write-Output "$key=$value"
+		}
+		else {
+			if ($key.ToUpper().Contains("PASSWORD") -and $value) { $value = "********" }
+			Write-Output "$key=$value  ($($script:EnvFileKeys[$key]))"
+		}
+	}
+}
+
+# Operations: -Operations wins, then DBOPERATIONS from the env files; with neither, the help
+$operationsFromEnv = $null
+if (-not $Help -and -not $Operations -and -not $PrintEnv -and -not $ExportEnv -and (Test-Path -LiteralPath $envFilePath -PathType Leaf)) {
+	$chain = Get-EnvFileChain -Path $envFilePath
+	if ($null -eq $chain) { exit 1 }
+	foreach ($path in @($chain) + $localEnvFilePath) {
+		if (Test-Path -LiteralPath $path -PathType Leaf) {
+			foreach ($line in Get-Content -LiteralPath $path) {
+				if ($line -match '^\s*DBOPERATIONS\s*=(.*)$') { $operationsFromEnv = $Matches[1].Trim() }
+			}
+		}
+	}
+	if ($operationsFromEnv) {
+		try {
+			$Operations = @($operationsFromEnv -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+		}
+		catch {
+			Write-Host "Error: DBOPERATIONS: invalid operation in '$operationsFromEnv'" -ForegroundColor Red
+			exit 1
+		}
+	}
+}
+
+if ($Help -or (-not $Operations -and -not $PrintEnv -and -not $ExportEnv)) {
 	Show-DebeeHelp
 	exit 0
 }
@@ -326,6 +449,7 @@ function Set-EnvVar {
 	)
 
 	[System.Environment]::SetEnvironmentVariable($key, $value, [System.EnvironmentVariableTarget]::Process)
+	$script:EnvFileKeys[$key] = $script:CurrentEnvFile
 	# Write-Host "Env var: $key, set to: $value"
 }
 
@@ -338,6 +462,8 @@ function Prepare-Environment {
 
 	# Check if the file exists
 	if (Test-Path $envFilePath) {
+		Write-Info "Loading environment from $envFilePath"
+		$script:CurrentEnvFile = $envFilePath
 		# Read the file line by line
 		$lines = Get-Content $envFilePath
 
@@ -360,6 +486,7 @@ function Prepare-Environment {
 		}
 
 		Write-Info "Environment variables set successfully from $envFilePath"
+		$script:EnvFiles += $envFilePath
 	}
 	else {
 		Write-Host "File not found: $envFilePath"
@@ -431,7 +558,7 @@ function Recreate-Database {
 	}
 
 	Write-Info "Recreating database on host: "$Env:PGHOST", connected to: "$Env:PGDATABASE
-	& $Env:DBPSQLFILE -v ON_ERROR_STOP=1 -f $Env:DBRECREATESCRIPT
+	& $Env:DBPSQLFILE -v ON_ERROR_STOP=1 @PsqlVariables -f $Env:DBRECREATESCRIPT
 	if ($LASTEXITCODE -ne 0) {
 		Set-Failed "psql failed with exit code $LASTEXITCODE"
 	}
@@ -473,7 +600,7 @@ function Restore-Database {
 
 			Set-CurrentDatabase -databaseName $Env:DBDESTDB
 
-			& $Env:DBPSQLFILE -v ON_ERROR_STOP=1 -f "$backupFilepath"
+			& $Env:DBPSQLFILE -v ON_ERROR_STOP=1 @PsqlVariables -f "$backupFilepath"
 			if ($LASTEXITCODE -ne 0) {
 				Set-Failed "psql failed with exit code $LASTEXITCODE"
 			}
@@ -599,7 +726,7 @@ function Update-DatabaseWithFiles {
 	foreach ($file in @($Files | Sort-Object -Property FullName | Where-Object { $_.Length -gt 0 -and $_.Name.Length -gt 0 })) {
 		Write-Info ".. with file: $( $file.Name )"
 
-		& $Env:DBPSQLFILE -q -b -n --csv -v ON_ERROR_STOP=1 -f "$($file.FullName)"
+		& $Env:DBPSQLFILE -q -b -n --csv -v ON_ERROR_STOP=1 @PsqlVariables -f "$($file.FullName)"
 		if ($LASTEXITCODE -ne 0) {
 			Set-Failed "psql failed with exit code $LASTEXITCODE in $($file.Name)"
 			return
@@ -609,7 +736,7 @@ function Update-DatabaseWithFiles {
 	foreach ($path in @($Filepaths | Where-Object { $_.Length -gt 0 })) {
 		Write-Info ".. with file: $( $path )"
 
-		& $Env:DBPSQLFILE -q -b -n --csv -v ON_ERROR_STOP=1 -f "$path"
+		& $Env:DBPSQLFILE -q -b -n --csv -v ON_ERROR_STOP=1 @PsqlVariables -f "$path"
 		if ($LASTEXITCODE -ne 0) {
 			Set-Failed "psql failed with exit code $LASTEXITCODE in $path"
 			return
@@ -741,21 +868,21 @@ function Exec-Sql {
 
 	if (-not [string]::IsNullOrEmpty($File)) {
 		Write-Info "Executing SQL file: $File"
-		& $Env:DBPSQLFILE -v ON_ERROR_STOP=1 -f "$File"
+		& $Env:DBPSQLFILE -v ON_ERROR_STOP=1 @PsqlVariables -f "$File"
 		if ($LASTEXITCODE -ne 0) {
 			Set-Failed "psql failed with exit code $LASTEXITCODE"
 		}
 	}
 	elseif (-not [string]::IsNullOrEmpty($Command)) {
 		Write-Info "Executing SQL command"
-		& $Env:DBPSQLFILE -c "$Command"
+		& $Env:DBPSQLFILE @PsqlVariables -c "$Command"
 		if ($LASTEXITCODE -ne 0) {
 			Set-Failed "psql failed with exit code $LASTEXITCODE"
 		}
 	}
 	else {
 		Write-Info "Opening interactive psql session against $Env:DBDESTDB ..."
-		& $Env:DBPSQLFILE
+		& $Env:DBPSQLFILE @PsqlVariables
 	}
 }
 
@@ -870,6 +997,27 @@ begin
 	end if;
 end $debee$;
 
+-- A check that fails because of a known bug that is not fixed yet: _sql (an assertion, a DO block) runs and
+-- its failure is reported as KNOWN ISSUE, which does not fail the run. Once it passes, the bug is fixed and
+-- it is a FAIL until the known_issue wrapper is removed.
+create function pg_temp.known_issue(_issue text, _sql text, _msg text) returns void language plpgsql as $debee$
+declare
+	__failed  boolean := false;
+	__message text;
+begin
+	begin
+		execute _sql;
+	exception
+		when others then
+			get stacked diagnostics __message = message_text;
+			__failed := true;
+	end;
+	if not __failed then
+		raise exception '  FAIL: % (known issue % passes now: remove its pg_temp.known_issue wrapper)', _msg, _issue;
+	end if;
+	raise notice '  KNOWN ISSUE: % (%: %)', _msg, _issue, regexp_replace(__message, '^\s*FAIL:\s*', '');
+end $debee$;
+
 -- Context between DO blocks: session settings debee_ctx.<key>, rolled back with the transaction
 create function pg_temp.ctx_set(_key text, _value anycompatible) returns void language plpgsql as $debee$
 begin
@@ -881,7 +1029,7 @@ declare
 	__value text := current_setting('debee_ctx.' || _key, true);
 begin
 	if __value is null then
-		raise exception '  FAIL: context key "%" is not set', _key;
+		raise exception '  FAIL: context key "%" is not set (a suite/file filter skips the files that set it?)', _key;
 	end if;
 	return __value;
 end $debee$;
@@ -912,6 +1060,7 @@ function Get-TestLineKind {
 	if ($text -cmatch '^\s*(CONTEXT:|QUERY:|STATEMENT:|HINT:|LINE \d+:|SQL statement "|SQL function "|PL/pgSQL function |\^)') {
 		return $null
 	}
+	if ($text -cmatch '(^|[^A-Za-z])KNOWN ISSUE:') { return "KNOWN" }
 	if ($text -cmatch '(^|[^A-Za-z])FAIL([^A-Za-z]|$)') { return "FAIL" }
 	if ($text.Contains("ERROR:")) { return "ERROR" }
 	if ($text -cmatch '(^|[^A-Za-z])SKIP([^A-Za-z]|$)') { return "SKIP" }
@@ -927,6 +1076,7 @@ function New-TestResult {
 		PassCount   = 0
 		FailCount   = 0
 		SkipCount   = 0
+		KnownCount  = 0
 		ErrorCount  = 0
 		Error       = $false
 		SetupFailed = $false
@@ -1281,6 +1431,14 @@ function Get-PsqlInclude {
 function Invoke-TestWrapper {
 	param([string[]]$Lines)
 
+	# the psql variables as \set lines, as this command line goes through cmd / sh
+	$variableLines = @()
+	for ($i = 0; $i -lt $PsqlVariables.Count; $i += 2) {
+		$name, $value = $PsqlVariables[$i + 1] -split '=', 2
+		$variableLines += "\set $name '" + ($value -replace '\\', '\\' -replace "'", "''") + "'"
+	}
+	$Lines = $variableLines + $Lines
+
 	$psqlCmd = if ($Env:DBPSQLFILE) { $Env:DBPSQLFILE } else { "psql" }
 	$psqlPath = Get-Command $psqlCmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 	if (-not $psqlPath) {
@@ -1333,6 +1491,7 @@ function Add-TestLineCounts {
 			"PASS" { $Result.PassCount++ }
 			"FAIL" { $Result.FailCount++ }
 			"SKIP" { $Result.SkipCount++ }
+			"KNOWN" { $Result.KnownCount++ }
 			"ERROR" { $Result.ErrorCount++ }
 		}
 	}
@@ -1352,7 +1511,7 @@ function Write-TestLines {
 		elseif ($kind -eq "PASS") {
 			Write-Host "  $line" -ForegroundColor Green
 		}
-		elseif ($kind -eq "SKIP") {
+		elseif ($kind -eq "SKIP" -or $kind -eq "KNOWN") {
 			Write-Host "  $line" -ForegroundColor Yellow
 		}
 		else {
@@ -1454,6 +1613,7 @@ function Invoke-SuiteTransaction {
 		$result.PassCount += $section.PassCount
 		$result.FailCount += $section.FailCount
 		$result.SkipCount += $section.SkipCount
+		$result.KnownCount += $section.KnownCount
 		$result.ErrorCount += $section.ErrorCount
 		if ($ShowDetail -or $section.FailCount -gt 0 -or $section.ErrorCount -gt 0) {
 			if ($sectionName -ne "(preamble)" -and ($ShowDetail -or $sectionLines.Count -gt 0)) {
@@ -1495,6 +1655,7 @@ function Invoke-SuiteFiles {
 			$Result.PassCount += $fileResult.PassCount
 			$Result.FailCount += $fileResult.FailCount
 			$Result.SkipCount += $fileResult.SkipCount
+			$Result.KnownCount += $fileResult.KnownCount
 			$Result.ErrorCount += $fileResult.ErrorCount
 		}
 		if (-not $fileResult.Passed) {
@@ -1742,12 +1903,13 @@ function Run-Tests {
 	}
 
 	# Summary
-	$totalPass = 0; $totalFail = 0; $totalSkip = 0; $totalErrors = 0
+	$totalPass = 0; $totalFail = 0; $totalSkip = 0; $totalKnown = 0; $totalErrors = 0
 	$suitePassed = 0; $suiteFailed = 0; $filePassed = 0; $fileFailed = 0
 	foreach ($r in $results) {
 		$totalPass += $r.PassCount
 		$totalFail += $r.FailCount
 		$totalSkip += $r.SkipCount
+		$totalKnown += $r.KnownCount
 		# psql errors that are not FAIL assertions, plus runs that died without any counted line
 		$totalErrors += $r.ErrorCount
 		if ($r.Error -and $r.ErrorCount -eq 0 -and $r.FailCount -eq 0) { $totalErrors++ }
@@ -1770,6 +1932,9 @@ function Run-Tests {
 	}
 	if ($totalSkip -gt 0 -and -not $Silent) {
 		Write-Host "SKIPPED: $totalSkip" -ForegroundColor Yellow
+	}
+	if ($totalKnown -gt 0 -and -not $Silent) {
+		Write-Host "KNOWN ISSUES: $totalKnown" -ForegroundColor Yellow
 	}
 	if ($totalErrors -gt 0) {
 		Write-Host "Error: ERRORS: $totalErrors" -ForegroundColor Red
@@ -2376,27 +2541,46 @@ if ($Operations -notcontains "updateDebee") {
 	if ($Force) { Write-Host "Warning: -Force only applies to updateDebee, ignored" -ForegroundColor Yellow }
 }
 
-# Define the path to the environment file
-if (-not [string]::IsNullOrWhiteSpace($Environment)) {
-	$envFilePath = "debee." + $Environment + ".env"
-	$localEnvFilePath = ".debee." + $Environment + ".env"
-}
-else {
-	$envFilePath = "debee.env"
-	$localEnvFilePath = ".debee.env"
-}
-
 if (-not (Test-Path $envFilePath)) {
 	Write-Host "Error: Could not find $envFilePath" -ForegroundColor Red
 	exit 1
 }
 
-# Read common env file
-Prepare-Environment -envFilePath $envFilePath
+# Read the env files: the DEBEEBASEENV chain root first, then the chosen file
+$chain = Get-EnvFileChain -Path $envFilePath
+if ($null -eq $chain) { exit 1 }
+foreach ($path in $chain) {
+	Prepare-Environment -envFilePath $path
+}
 
-# Read local env file if defined, applicable only for local environment
-if (-not [string]::IsNullOrWhiteSpace($localEnvFilePath)) {
+# Read the local env file of the chosen environment if it exists
+if (Test-Path -LiteralPath $localEnvFilePath -PathType Leaf) {
 	Prepare-Environment -envFilePath $localEnvFilePath
+}
+
+if ($PrintEnv -or $ExportEnv) {
+	Write-DebeeEnv -Export:$ExportEnv
+	exit 0
+}
+
+if ($operationsFromEnv) { Write-Info "Operations from DBOPERATIONS: $operationsFromEnv" }
+
+# psql variables for every SQL file debee runs: DBDESTDB, DBENVIRONMENT (the -e name, empty without)
+# and the settings named in DBPSQLVARS, so one script can serve every environment (:"DBDESTDB")
+$PsqlVariables = @("-v", "DBDESTDB=$Env:DBDESTDB", "-v", "DBENVIRONMENT=$Environment")
+foreach ($name in @(([string]$Env:DBPSQLVARS) -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+	if ($name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
+		Write-Host "Warning: DBPSQLVARS: invalid name '$name', skipped" -ForegroundColor Yellow
+	}
+	elseif ($name.ToUpper().Contains("PASSWORD")) {
+		Write-Host "Warning: DBPSQLVARS: $name not passed, passwords stay out of the psql command line" -ForegroundColor Yellow
+	}
+	elseif (-not $script:EnvFileKeys.ContainsKey($name)) {
+		Write-Host "Warning: DBPSQLVARS: $name is not set in the environment files, skipped" -ForegroundColor Yellow
+	}
+	else {
+		$PsqlVariables += @("-v", ("$name=" + [System.Environment]::GetEnvironmentVariable($name)))
+	}
 }
 
 # Resolve migration range: CLI param wins; otherwise fall back to env vars loaded above.

@@ -51,6 +51,8 @@ CLI REFERENCE — POWERSHELL (debee.ps1)
   [-Version] [-V]               # Print version and exit
   [-Help] [-h] [-?]             # Show help and exit
   [-Llm]                        # Print full CLI reference for LLM/AI assistants
+  [-PrintEnv]                   # Print the loaded settings with their file (passwords masked)
+  [-ExportEnv]                  # Print the loaded settings as KEY=value lines
 
 NOTE: debee.ps1 has NO default operation — running it with no -Operations
 prints the help screen. debee.sh and debee.py default to fullService.
@@ -82,6 +84,8 @@ CLI REFERENCE — BASH (debee.sh)
   -V, --version               # Print version and exit
   -h, --help                  # Show help
       --llm                   # Print full CLI reference for LLM/AI assistants
+      --print-env             # Print the loaded settings with their file (passwords masked)
+      --export-env            # Print the loaded settings as KEY=value lines
 
 Examples:
   ./debee.sh -o fullService
@@ -110,6 +114,8 @@ python debee.py [options]
   -V, --version               # Print version and exit
       --no-color              # Disable colored output (for CI/CD)
       --llm                   # Print full CLI reference for LLM/AI assistants
+      --print-env             # Print the loaded settings with their file (passwords masked)
+      --export-env            # Print the loaded settings as KEY=value lines
 
 Examples:
   python debee.py -o fullService
@@ -130,6 +136,8 @@ sh/py             ps1                 Purpose
 -V, --version     -Version, -V        Print version (e.g. 1.5.0) and exit
 -h, --help        -Help, -h, -?       Show help and exit
 --llm             -Llm                Print self-contained CLI reference for LLM/AI assistants
+--print-env       -PrintEnv           Print loaded settings + their file (passwords masked), exit
+--export-env      -ExportEnv          Print loaded settings as KEY=value lines (for other scripts), exit
 
 The --llm output is byte-for-byte identical across debee.ps1, debee.sh, debee.py.
 
