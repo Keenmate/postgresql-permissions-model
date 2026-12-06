@@ -6,6 +6,24 @@ Close an item by striking it through with the commit or version that fixed it.
 Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `5f188e7`, `bd2d5b3`,
 `d121a3f`; the other groups 2026-12-06). That rework changed style only, so everything below is still as described.
 
+## Architecture review
+
+- **A-01 Review the whole model against the SharePoint concept** (the user, 2026-12-06). D-20 settled one
+  piece: a tenant admin ("site collection admin") controls only what happens inside their tenant, while
+  everything global about a user (MFA, identities, other tenants, lockout) belongs to tenant 1. Go through
+  the overall architecture once more and check every role and function against that model:
+  - **Roles:** system admin (tenant 1), platform support (platform groups), tenant owner, tenant admin and
+    custom sets, group owner, member, self, service users. What each one may see and do, inside and outside
+    its tenant.
+  - **Scope of each object:** global (users, identities, providers, permission tree, blacklist, user events)
+    versus tenant-owned (groups, perm sets, assignments, API keys, invitations, resources, templates,
+    actions).
+  - **Every `auth.*` / `public.*` function:** where its permission is checked (`_tenant_id`, tenant 1 or
+    self) and whether the target belongs to that tenant. The open items B-11, B-13, B-16, B-23 and B-24 are
+    instances of this question.
+  - **Output:** a short role/scope matrix in `audit/` (or the docs repo), the deviations found, and then
+    the fixes.
+
 ## Product bugs
 
 - **B-01 Owner journal entries carry ids where names belong.** `auth.create_owner`
