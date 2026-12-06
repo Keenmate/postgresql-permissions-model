@@ -34,6 +34,7 @@ begin
     perform auth.complete_action_step('ac', 3, 'ac', __step, '{"message_id": "m-1"}');
 
     select s.__action_run_step_id from auth.get_pending_action_steps(3, 'ac', __anna) s where s.__action_code = 'ac_platform' into __step;
+    perform pg_temp.ctx_set('step_platform', __step);
     perform auth.fail_action_step('ac', 3, 'ac', __step, 'HR system is down');
 end $$;
 
@@ -42,9 +43,15 @@ select pg_temp.expect_eq(pg_temp.ac_runs(pg_temp.ctx_bigint('anna'))
     , 'the runs are finished');
 select pg_temp.expect_eq((select count(*) from auth.get_pending_action_steps(3, 'ac', pg_temp.ctx_bigint('anna'))), 0::bigint, 'nothing is pending');
 select pg_temp.expect_eq(
-    (select j.data_payload ->> 'error_message' from public.journal j where j.event_id = 24004 and j.correlation_id = 'ac'
-     order by j.journal_id desc limit 1)
-    , 'HR system is down', 'the failure is journaled');
+    (select jsonb_agg(jsonb_build_object('error_message', j.data_payload ->> 'error_message', 'step_type', j.data_payload ->> 'step_type'
+                , 'target_user_id', (j.data_payload ->> 'target_user_id')::bigint))
+     from public.journal j
+     where j.event_id = 24004
+       and (j.data_payload ->> 'action_run_id')::bigint = (select rs.action_run_id from auth.action_run_step rs
+                                                           where rs.action_run_step_id = pg_temp.ctx_bigint('step_platform')))
+    , jsonb_build_array(jsonb_build_object('error_message', 'HR system is down', 'step_type', 'provision_external'
+        , 'target_user_id', pg_temp.ctx_bigint('anna')))
+    , 'the failure of the step is journaled once, for its run');
 
 select pg_temp.expect_raises('select auth.complete_action_step(''ac'', 3, ''ac'', {step_welcome})'
     , '41004', 'a finished step is reported again');

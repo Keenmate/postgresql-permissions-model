@@ -1,4 +1,4 @@
 {
   "name": "Permission CRUD",
-  "description": "Permission and perm set CRUD, assignment/unassignment, copy_perm_set with NULL and provided title"
+  "description": "Permission and perm set CRUD, assignment/unassignment and get_user_permissions by dedicated admins (tenant 1 for permissions, tenant A for sets), denials for users without the permission and for a tenant-B admin, copy_perm_set with NULL and provided title"
 }

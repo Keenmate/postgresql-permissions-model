@@ -1,29 +1,30 @@
 -- ============================================================================
--- event_message FK to const.language enforced
+-- Each language/translation write is journaled once under its correlation id, with the caller;
+-- searches and refused calls leave no entry
 -- ============================================================================
-select pg_temp.expect_true(
-    exists(select
-           from information_schema.table_constraints
-           where constraint_name = 'fk_event_message_language'
-             and table_schema = 'const'
-             and table_name = 'event_message')
-    , 'FK constraint fk_event_message_language exists');
+select pg_temp.expect_eq(
+    (select string_agg(j.correlation_id || ':' || ec.code, ',' order by j.journal_id)
+     from public.journal j
+              inner join const.event_code ec on ec.event_id = j.event_id
+     where j.correlation_id like 'fxlt-%'
+       and j.user_id = pg_temp.ctx_bigint('lt_admin'))
+    , 'fxlt-1:language_created,fxlt-2:language_created,fxlt-3:language_updated,fxlt-4:language_updated'
+      || ',fxlt-5:translation_created,fxlt-6:translation_created,fxlt-7:translation_updated,fxlt-8:translation_created'
+      || ',fxlt-12:translations_copied,fxlt-13:translations_copied,fxlt-14:translations_copied'
+    , 'journal holds one entry per write, in order');
 
--- ============================================================================
--- Journal entries created for language/translation operations
--- ============================================================================
-select pg_temp.expect_true(
-    (select count(*)
-     from public.journal
-     where correlation_id like 'test-corr-%'
-       and event_id between 20001 and 21999) >= 5
-    , 'At least 5 journal entries found');
+select pg_temp.expect_eq(
+    (select j.data_payload
+     from public.journal j
+     where j.correlation_id = 'fxlt-14')
+    , '{"from_language": "en", "to_language": "de", "overwrite": true, "data_group": "fxlt_labels", "updated_count": 2, "inserted_count": 0}'::jsonb
+    , 'the overwrite copy is journaled with its counts');
 
 -- ============================================================================
 -- Error handling
 -- ============================================================================
-select pg_temp.expect_raises('select public.update_language(''test'', 1, ''test-corr-err1'', ''xx_nonexistent'')'
+select pg_temp.expect_raises('select public.update_language(''test'', {lt_admin}, ''fxlt-err1'', ''xx_nonexistent'')'
     , '37001', 'Language not found on update');
 
-select pg_temp.expect_raises('select public.update_translation(''test'', 1, ''test-corr-err2'', 999999, ''nonexistent'')'
+select pg_temp.expect_raises('select public.update_translation(''test'', {lt_admin}, ''fxlt-err2'', 999999999, ''nonexistent'')'
     , '37002', 'Translation not found on update');

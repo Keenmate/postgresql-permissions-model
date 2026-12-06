@@ -1,58 +1,101 @@
 -- ============================================================================
--- auth.assign_permission - assign perm set to user
+-- auth.assign_permission: tenant A's admin assigns a perm set and a permission
 -- ============================================================================
 do $$
-declare
-    __assignment_id bigint;
 begin
-    select pa.__assignment_id
-    from auth.assign_permission('perm_crud_test', 1, 'pc-corr-8', null, pg_temp.ctx_bigint('target'), pg_temp.ctx_get('perm_set_code'), null) pa
-    into __assignment_id;
-
-    perform pg_temp.ctx_set('ps_assignment_id', __assignment_id);
-    perform pg_temp.expect_true(__assignment_id is not null, 'perm set assigned');
+    perform pg_temp.ctx_set('ps_assignment_id'
+        , (select pa.__assignment_id
+           from auth.assign_permission('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-8', null, pg_temp.ctx_bigint('target')
+               , 'asg_set', null, pg_temp.ctx_int('a')) pa));
 end $$;
 
--- ============================================================================
--- auth.assign_permission - assign individual permission to user
--- ============================================================================
+select pg_temp.expect_eq(
+    (select format('%s|%s|%s|%s', pa.tenant_id = pg_temp.ctx_int('a'), pa.user_id = pg_temp.ctx_bigint('target')
+               , pa.perm_set_id = pg_temp.ctx_int('asg_set'), pa.permission_id is null)
+     from auth.permission_assignment pa
+     where pa.assignment_id = pg_temp.ctx_bigint('ps_assignment_id'))
+    , 't|t|t|t', 'perm set assigned to the target in tenant A');
+
 do $$
-declare
-    __assignment_id bigint;
 begin
-    select pa.__assignment_id
-    from auth.assign_permission('perm_crud_test', 1, 'pc-corr-9', null, pg_temp.ctx_bigint('target'), null, pg_temp.ctx_get('root_perm_code')) pa
-    into __assignment_id;
-
-    perform pg_temp.ctx_set('ind_assignment_id', __assignment_id);
-    perform pg_temp.expect_true(__assignment_id is not null, 'individual permission assigned');
+    perform pg_temp.ctx_set('ind_assignment_id'
+        , (select pa.__assignment_id
+           from auth.assign_permission('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-9', null, pg_temp.ctx_bigint('target')
+               , null, pg_temp.ctx_get('ind_perm'), pg_temp.ctx_int('a')) pa));
 end $$;
 
--- ============================================================================
--- auth.get_user_permissions shows both assignments
--- ============================================================================
-select pg_temp.expect_true(
-    (select count(*) from auth.get_user_permissions(1, 'pc-corr-10', pg_temp.ctx_bigint('target'))) >= 2
-    , 'found at least 2 permissions for target user');
+select pg_temp.expect_eq(
+    (select format('%s|%s|%s|%s', pa.tenant_id = pg_temp.ctx_int('a'), pa.user_id = pg_temp.ctx_bigint('target')
+               , pa.perm_set_id is null, p.full_code)
+     from auth.permission_assignment pa
+              left join auth.permission p on p.permission_id = pa.permission_id
+     where pa.assignment_id = pg_temp.ctx_bigint('ind_assignment_id'))
+    , 't|t|t|fx_ind_perm', 'individual permission assigned to the target in tenant A');
 
 -- ============================================================================
--- auth.unassign_permission - unassign perm set
+-- assign denials
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.assign_permission(''perm_crud_test'', {nobody}, ''pc-corr-9'', null, {target}, ''asg_set'', null, {a})'
+    , '32001', 'user without permissions cannot assign');
+
+select pg_temp.expect_raises('select * from auth.assign_permission(''perm_crud_test'', {admin_b}, ''pc-corr-9'', null, {target}, ''asg_set'', null, {a})'
+    , '32001', 'tenant-B admin cannot assign in tenant A');
+
+select pg_temp.expect_raises('select * from auth.assign_permission(''perm_crud_test'', {admin_b}, ''pc-corr-9'', null, {target}, ''asg_set'', null, {b})'
+    , '32004', 'tenant-B admin cannot assign tenant A''s perm set through tenant B (not found)');
+
+select pg_temp.expect_count('select from auth.permission_assignment where user_id = {target}'
+    , 2, 'denied assigns added nothing (target has 2 assignments)');
+
+-- ============================================================================
+-- auth.get_user_permissions
+-- ============================================================================
+select pg_temp.expect_eq(
+    (select string_agg(format('%s:%s:%s', up.__perm_set_code, up.__permission_full_code, up.__tenant_id = pg_temp.ctx_int('a'))
+                , ',' order by up.__permission_full_code)
+     from auth.get_user_permissions(pg_temp.ctx_bigint('admin'), 'pc-corr-10', pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a')) up)
+    , ':fx_ind_perm:t,asg_set:fx_ps_perm:t', 'tenant A admin reads both of the target''s permissions');
+
+-- backlog B-19: the perm set row should say 'perm_set'. The case in get_user_permissions uses
+-- `ps is not null`, which is false when any perm_set column is null (source is null here);
+-- `ugm is not null` likewise fails for manual members (mapping_id null), so 'user_group' is never returned for them
+select pg_temp.expect_eq(
+    (select string_agg(format('%s:%s', up.__permission_inheritance_type, up.__permission_full_code), ',' order by up.__permission_full_code)
+     from auth.get_user_permissions(pg_temp.ctx_bigint('admin'), 'pc-corr-10', pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a')) up)
+    , 'assignment:fx_ind_perm,assignment:fx_ps_perm', 'inheritance type of both rows (current behaviour, see backlog)');
+
+select pg_temp.expect_count('select from auth.get_user_permissions({admin_b}, ''pc-corr-10'', {target}, {b})'
+    , 0, 'tenant-B admin sees none of the target''s tenant-A permissions');
+
+select pg_temp.expect_raises('select * from auth.get_user_permissions({nobody}, ''pc-corr-10'', {target}, {a})'
+    , '32001', 'user without permissions cannot read another user''s permissions');
+
+-- ============================================================================
+-- unassign denials
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.unassign_permission(''perm_crud_test'', {nobody}, ''pc-corr-11'', {ps_assignment_id}, {a})'
+    , '32001', 'user without permissions cannot unassign');
+
+select pg_temp.expect_raises('select * from auth.unassign_permission(''perm_crud_test'', {admin_b}, ''pc-corr-11'', {ps_assignment_id}, {b})'
+    , '32009', 'tenant-B admin cannot unassign tenant A''s assignment through tenant B');
+
+select pg_temp.expect_count('select from auth.permission_assignment where assignment_id = {ps_assignment_id}'
+    , 1, 'denied unassigns removed nothing');
+
+-- ============================================================================
+-- auth.unassign_permission by tenant A's admin
 -- ============================================================================
 select pg_temp.expect_eq(
     (select pa.__assignment_id
-     from auth.unassign_permission('perm_crud_test', 1, 'pc-corr-11', pg_temp.ctx_bigint('ps_assignment_id')) pa)
+     from auth.unassign_permission('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-11', pg_temp.ctx_bigint('ps_assignment_id')
+         , pg_temp.ctx_int('a')) pa)
     , pg_temp.ctx_bigint('ps_assignment_id'), 'perm set unassigned');
 
--- ============================================================================
--- auth.unassign_permission - unassign individual permission
--- ============================================================================
 select pg_temp.expect_eq(
     (select pa.__assignment_id
-     from auth.unassign_permission('perm_crud_test', 1, 'pc-corr-12', pg_temp.ctx_bigint('ind_assignment_id')) pa)
+     from auth.unassign_permission('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-12', pg_temp.ctx_bigint('ind_assignment_id')
+         , pg_temp.ctx_int('a')) pa)
     , pg_temp.ctx_bigint('ind_assignment_id'), 'individual permission unassigned');
 
--- ============================================================================
--- auth.get_user_permissions returns nothing after unassignment
--- ============================================================================
-select pg_temp.expect_count('select * from auth.get_user_permissions(1, ''pc-corr-13'', {target})'
+select pg_temp.expect_count('select from auth.get_user_permissions({admin}, ''pc-corr-13'', {target}, {a})'
     , 0, 'target user has 0 permissions after unassignment');

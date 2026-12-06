@@ -11,7 +11,7 @@ declare
 begin
     -- supplied with mixed case and surrounding whitespace
     select r.__user_id into __user_id
-    from auth.register_user('reg_test', 1, __corr_id, '  RegTest.Norm@Test.COM  ', '$hash$norm', 'RegTest Norm') r;
+    from auth.register_user('reg_test', pg_temp.ctx_bigint('svc'), __corr_id, '  RegTest.Norm@Test.COM  ', '$hash$norm', 'RegTest Norm') r;
 
     perform pg_temp.expect_eq(
         (select jsonb_build_object('email', ui.email, 'original_email', ui.original_email
@@ -36,7 +36,7 @@ declare
     __corr_id text := 'prov-email-norm-' || gen_random_uuid()::text;
 begin
     perform pg_temp.ctx_set('norm_user', (select r.__user_id
-        from auth.ensure_user_from_provider('reg_test', 1, __corr_id, 'aad',
+        from auth.ensure_user_from_provider('reg_test', pg_temp.ctx_bigint('svc'), __corr_id, 'fx_aad',
             'regtest_norm_uid', 'regtest_norm_oid', 'regtest_norm_user', 'RegTest Norm User',
             'first.email@test.com') r));
     perform pg_temp.ctx_set('norm_corr', __corr_id);
@@ -46,7 +46,7 @@ end $$;
 -- supplied mixed-case -> forces the update path to run
 do $$
 begin
-    perform auth.ensure_user_from_provider('reg_test', 1, pg_temp.ctx_get('norm_corr'), 'aad',
+    perform auth.ensure_user_from_provider('reg_test', pg_temp.ctx_bigint('svc'), pg_temp.ctx_get('norm_corr'), 'fx_aad',
         'regtest_norm_uid', 'regtest_norm_oid', 'regtest_norm_user', 'RegTest Norm User',
         'Second.Email@Test.COM');
 end $$;
@@ -69,7 +69,7 @@ declare
     __corr_id text := 'prov-email-leak-' || gen_random_uuid()::text;
 begin
     -- display_name differs -> update fires; email passed mixed-case
-    perform auth.ensure_user_from_provider('reg_test', 1, __corr_id, 'aad',
+    perform auth.ensure_user_from_provider('reg_test', pg_temp.ctx_bigint('svc'), __corr_id, 'fx_aad',
         'regtest_norm_uid', 'regtest_norm_oid', 'regtest_norm_user', 'RegTest Norm Renamed',
         'Second.Email@Test.COM');
 

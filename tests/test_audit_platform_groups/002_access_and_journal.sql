@@ -18,12 +18,20 @@ select pg_temp.expect_raises('select * from auth.update_user_last_selected_tenan
 -- Journal: the tenant sees "Platform support", tenant 1 sees the person
 -- ============================================================================
 do $$
+declare
+    __g int;
 begin
-    perform auth.create_user_group('pg_anna', pg_temp.ctx_bigint('anna'), 'pg', 'Anna Group', _tenant_id := pg_temp.ctx_int('abc'));
+    select g.__user_group_id
+    from auth.create_user_group('pg_anna', pg_temp.ctx_bigint('anna'), 'pg', 'Anna Group', _tenant_id := pg_temp.ctx_int('abc')) g
+    into __g;
+    perform pg_temp.ctx_set('g_anna', __g);
     perform pg_temp.ctx_set('j_anna', (select j.journal_id from public.journal j
-                                       where j.tenant_id = pg_temp.ctx_int('abc') and j.event_id = 13001 and j.correlation_id = 'pg'
-                                       order by j.journal_id desc limit 1));
+                                       where j.tenant_id = pg_temp.ctx_int('abc') and j.event_id = 13001
+                                         and j.keys ->> 'group' = __g::text));
 end $$;
+
+select pg_temp.expect_eq((select tenant_id from auth.user_group where user_group_id = pg_temp.ctx_int('g_anna'))
+    , pg_temp.ctx_int('abc'), 'anna (platform support) created a group in ABC');
 
 select pg_temp.expect_eq(
     (select j.created_by || ' ' || coalesce(j.user_id::text, 'null') from public.journal j where j.journal_id = pg_temp.ctx_bigint('j_anna'))
@@ -52,12 +60,12 @@ select pg_temp.expect_eq(
     , 'Platform support', 'system_admin sees Platform support from tenant 1');
 
 -- a tenant admin acting in their own tenant is journaled by name
-select auth.create_user_group('pg_abc_admin', pg_temp.ctx_bigint('abc_admin'), 'pg', 'Admin Group', _tenant_id := pg_temp.ctx_int('abc'));
+select pg_temp.ctx_set('g_admin', (select g.__user_group_id
+    from auth.create_user_group('pg_abc_admin', pg_temp.ctx_bigint('abc_admin'), 'pg', 'Admin Group', _tenant_id := pg_temp.ctx_int('abc')) g));
 select pg_temp.expect_eq(
-    (select j.created_by from public.journal j
-     where j.tenant_id = pg_temp.ctx_int('abc') and j.event_id = 13001 and j.correlation_id = 'pg'
-     order by j.journal_id desc limit 1)
-    , 'pg_abc_admin', 'a member is journaled by name');
+    (select string_agg(j.created_by || ' ' || coalesce(j.user_id::text, 'null'), ',') from public.journal j
+     where j.tenant_id = pg_temp.ctx_int('abc') and j.event_id = 13001 and j.keys ->> 'group' = pg_temp.ctx_get('g_admin'))
+    , 'pg_abc_admin ' || pg_temp.ctx_get('abc_admin'), 'a member is journaled by name');
 
 -- ============================================================================
 -- Changes reach the members right away

@@ -1,55 +1,36 @@
 -- ============================================================================
--- SETUP: test users, permissions, perm set and group for permission checks
---   pchk_user1        - holds pchk_test_perm_set (perm_a, perm_b) in tenant 1
---   pchk_user2        - no permissions
---   pchk_del_user     - deleted without blacklist
---   pchk_del_bl_user  - deleted with blacklist
+-- SETUP: permission checks in tenant A, user deletion, permission resolution
+--   perm_a, perm_b  - fixture permissions (codes fx_perm_a, fx_perm_b)
+--   user1           - perm_a directly (perm set pchk_set) and perm_b through group pchk_group, in tenant A
+--   user2           - no permissions
+--   deleter         - users.delete_user_info in tenant 1 (global user state)
+--   deleter_a       - users.delete_user_info in tenant A only
+--   resolver        - authentication.get_users_groups_and_permissions in tenant A
+--   resolver_b      - the same in tenant B
+--   delete_user, delete_bl_user - deleted without / with blacklist
 --
--- context keys: user1, user2, delete_user, delete_bl_user
+-- context keys: a, b, perm_a, perm_b, pchk_set, pchk_group, user1, user2, deleter, deleter_a,
+--   resolver, resolver_b, delete_user, delete_bl_user
 -- ============================================================================
 do $$
 declare
-    __u           record;
-    __id          bigint;
-    __perm_a      int;
-    __perm_b      int;
-    __perm_set_id int;
+    __a      int  := pg_temp.new_tenant('a');
+    __b      int  := pg_temp.new_tenant('b');
+    __perm_a text := pg_temp.new_permission('perm_a');
+    __perm_b text := pg_temp.new_permission('perm_b');
+    __group  int  := pg_temp.new_group('pchk_group', __a);
+    __user1  bigint := pg_temp.new_user('user1');
 begin
-    for __u in select *
-               from (values ('user1', 'pchk_user1', 'Perm Check User 1', 'pchk1@test.com'),
-                            ('user2', 'pchk_user2', 'Perm Check User 2', 'pchk2@test.com'),
-                            ('delete_user', 'pchk_del_user', 'Perm Check Delete User', 'pchk_del@test.com'),
-                            ('delete_bl_user', 'pchk_del_bl_user', 'Perm Check Delete BL User', 'pchk_del_bl@test.com'))
-                        v(key, username, display_name, email)
-    loop
-        insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email, is_active, can_login)
-        values ('pchk_test', 'pchk_test', 'normal', __u.username, __u.username, __u.display_name, __u.email, true, true)
-        returning user_id into __id;
-        perform pg_temp.ctx_set(__u.key, __id);
-    end loop;
+    perform pg_temp.new_perm_set('pchk_set', __a, array[__perm_a]);
+    perform pg_temp.grant_user(__user1, __a, 'pchk_set');
+    perform pg_temp.grant_group(__group, __a, null, __perm_b);
+    perform pg_temp.add_member(__group, __user1, __a);
 
-    insert into auth.permission (created_by, updated_by, code, full_code, node_path, is_assignable)
-    values ('pchk_test', 'pchk_test', 'pchk_test_perm_a', 'pchk_test_perm_a'::ltree, '998'::ltree, true),
-           ('pchk_test', 'pchk_test', 'pchk_test_perm_b', 'pchk_test_perm_b'::ltree, '997'::ltree, true)
-    on conflict do nothing;
-    select permission_id into __perm_a from auth.permission where code = 'pchk_test_perm_a';
-    select permission_id into __perm_b from auth.permission where code = 'pchk_test_perm_b';
-
-    insert into auth.perm_set (created_by, updated_by, tenant_id, code, is_assignable)
-    values ('pchk_test', 'pchk_test', 1, 'pchk_test_perm_set', true)
-    on conflict do nothing;
-    select perm_set_id into __perm_set_id from auth.perm_set where code = 'pchk_test_perm_set' and tenant_id = 1;
-
-    insert into auth.perm_set_perm (created_by, perm_set_id, permission_id)
-    values ('pchk_test', __perm_set_id, __perm_a), ('pchk_test', __perm_set_id, __perm_b)
-    on conflict do nothing;
-
-    -- user1 holds both permissions through the perm set
-    insert into auth.permission_assignment (created_by, tenant_id, user_id, perm_set_id)
-    values ('pchk_test', 1, pg_temp.ctx_bigint('user1'), __perm_set_id)
-    on conflict do nothing;
-
-    insert into auth.user_group (created_by, updated_by, tenant_id, title, code, is_assignable, is_active)
-    values ('pchk_test', 'pchk_test', 1, 'Perm Check Group', 'pchk_test_group', true, true)
-    on conflict do nothing;
+    perform pg_temp.new_user('user2');
+    perform pg_temp.new_admin('deleter', 1, array['users.delete_user_info']);
+    perform pg_temp.new_admin('deleter_a', __a, array['users.delete_user_info']);
+    perform pg_temp.new_admin('resolver', __a, array['authentication.get_users_groups_and_permissions']);
+    perform pg_temp.new_admin('resolver_b', __b, array['authentication.get_users_groups_and_permissions']);
+    perform pg_temp.new_user('delete_user');
+    perform pg_temp.new_user('delete_bl_user');
 end $$;

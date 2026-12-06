@@ -1,18 +1,74 @@
 -- ============================================================================
--- auth.search_api_keys executes without error
+-- auth.search_api_keys: api_keys.search_all from tenant 1, api_keys.search in a tenant
+-- (inbound and outbound keys alike; the search text matches the title)
 -- ============================================================================
-select pg_temp.expect_ok('select count(*) from auth.search_api_keys(1)'
-    , 'search_api_keys executes');
 
--- ============================================================================
--- auth.search_api_keys filters by search text
--- ============================================================================
-select pg_temp.expect_true(
-    (select count(*) from auth.search_api_keys(1, _search_criteria := '{"search_text": "search test api"}'::jsonb)) >= 1
-    , 'search found result(s) matching "search test api"');
+-- tenant 1 with search_all sees every tenant
+select pg_temp.expect_eq(
+    (select string_agg(s.__api_key || ':' || s.__total_items, ',' order by s.__api_key)
+     from auth.search_api_keys(pg_temp.ctx_bigint('t1_reader'), _search_criteria := '{"search_text": "fxsrch"}'::jsonb) s)
+    , 'fxsrch_a_in:4,fxsrch_a_out:4,fxsrch_b_in:4,fxsrch_b_out:4'
+    , 'tenant-1 reader finds the keys of both tenants');
 
--- ============================================================================
--- auth.search_api_keys returns empty for non-matching text
--- ============================================================================
-select pg_temp.expect_count('select * from auth.search_api_keys(1, _search_criteria := ''{"search_text": "zzz_nonexistent_xyz_12345"}''::jsonb)'
+select pg_temp.expect_eq(
+    (select string_agg(s.__api_key, ',' order by s.__api_key)
+     from auth.search_api_keys(pg_temp.ctx_bigint('t1_target'), _search_criteria := '{"search_text": "fxsrch"}'::jsonb
+         , _target_tenant_id := pg_temp.ctx_int('a')) s)
+    , 'fxsrch_a_in,fxsrch_a_out'
+    , 'tenant-1 reader with target tenant a sees only a''s keys');
+
+-- backlog B-15: a targeted read checks
+-- api_keys.search_all in the target tenant, so a reader who sees every tenant from tenant 1 is refused
+-- when narrowing to one tenant; it should pass with the permission in tenant 1
+select pg_temp.expect_raises('select * from auth.search_api_keys({t1_reader}, _target_tenant_id := {a})'
+    , '32001', 'tenant-1 reader with search_all in tenant 1 only is refused for target tenant a (Q1)');
+
+-- backlog B-22: search_api_keys should return inbound keys only;
+-- it returns the outbound ones too
+select pg_temp.expect_eq(
+    (select string_agg(s.__api_key, ',' order by s.__api_key)
+     from auth.search_api_keys(pg_temp.ctx_bigint('t1_reader'), _search_criteria := '{"search_text": "outbound"}'::jsonb) s
+     where s.__api_key like 'fxsrch%')
+    , 'fxsrch_a_out,fxsrch_b_out'
+    , 'search_api_keys currently returns outbound keys too (I-06-12, should be inbound only)');
+
+select pg_temp.expect_eq(
+    (select string_agg(s.__api_key || ':' || (s.__tenant_id = pg_temp.ctx_int('b')), ',' order by s.__api_key)
+     from auth.search_api_keys(pg_temp.ctx_bigint('b_reader'), _search_criteria := '{"search_text": "fxsrch"}'::jsonb
+         , _tenant_id := pg_temp.ctx_int('b')) s)
+    , 'fxsrch_b_in:true,fxsrch_b_out:true'
+    , 'tenant-b reader sees only b''s keys');
+
+-- the returned columns
+select pg_temp.expect_eq(
+    (select jsonb_build_object('title', s.__title, 'description', s.__description, 'tenant', s.__tenant_id
+                , 'created_by', s.__created_by)
+     from auth.search_api_keys(pg_temp.ctx_bigint('b_reader'), _search_criteria := '{"search_text": "fxsrch b inbound"}'::jsonb
+         , _tenant_id := pg_temp.ctx_int('b')) s)
+    , jsonb_build_object('title', 'Fxsrch B Inbound', 'description', 'inbound key of b', 'tenant', pg_temp.ctx_int('b')
+        , 'created_by', 'test_search')
+    , 'search_api_keys returns title, description, tenant and creator');
+
+select pg_temp.expect_count('select * from auth.search_api_keys({t1_reader}, _search_criteria := ''{"search_text": "zzz_nonexistent_xyz_12345"}''::jsonb)'
     , 0, 'no results for non-matching text');
+
+-- second page
+select pg_temp.expect_eq(
+    (select string_agg(s.__api_key || ':' || s.__total_items, ',')
+     from auth.search_api_keys(pg_temp.ctx_bigint('t1_reader'), _search_criteria := '{"search_text": "fxsrch"}'::jsonb
+         , _page := 2, _page_size := 3) s)
+    , 'fxsrch_b_out:4'
+    , 'page 2 of size 3 holds the fourth key (ordered by title), total 4');
+
+-- denials
+select pg_temp.expect_raises('select * from auth.search_api_keys({nobody})'
+    , '32001', 'a user without permissions cannot search api keys');
+
+select pg_temp.expect_raises('select * from auth.search_api_keys({t1_regular})'
+    , '32001', 'api_keys.search in tenant 1 is not enough to search all tenants (search_all needed)');
+
+select pg_temp.expect_raises('select * from auth.search_api_keys({b_reader}, _tenant_id := {a})'
+    , '32001', 'tenant-b reader cannot search tenant a''s keys');
+
+select pg_temp.expect_raises('select * from auth.search_api_keys({b_reader}, _tenant_id := {b}, _target_tenant_id := {a})'
+    , '34002', 'tenant-b reader cannot target tenant a from tenant b');

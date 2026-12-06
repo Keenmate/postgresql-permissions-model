@@ -1,6 +1,10 @@
 -- ============================================================================
 -- SETUP: users, groups, second tenant, path-using resource types
--- actor (system_admin) gives out access, user2 is in the editors group
+-- actor (system_admin in tenant 1, a test user, not user 1) gives out access,
+-- user2 is in the editors group; user 1 is called only where a case tests the
+-- user-1 shortcut
+--
+-- context keys: actor, user2, editors, tenant2, t2_granter (004)
 -- ============================================================================
 do $$
 declare
@@ -44,23 +48,19 @@ begin
     insert into const.resource_type (code, source, path, key_schema)
     values ('fsitem', 'test', 'fsitem'::ext.ltree, '{}'::jsonb),
            ('fsitem.file', 'test', 'fsitem.file'::ext.ltree, '{}'::jsonb),
-           ('proj', 'test', 'proj'::ext.ltree, '{"project_id": "bigint"}'::jsonb)
-    on conflict do nothing;
+           ('proj', 'test', 'proj'::ext.ltree, '{"project_id": "bigint"}'::jsonb);
 
     insert into const.resource_type_flag (resource_type_code, access_flag_code)
     values ('fsitem', 'read'), ('fsitem', 'write'), ('fsitem', 'delete'), ('fsitem', 'share'),
            ('fsitem.file', 'read'), ('fsitem.file', 'write'), ('fsitem.file', 'delete'), ('fsitem.file', 'share'),
-           ('proj', 'read'), ('proj', 'write')
-    on conflict do nothing;
+           ('proj', 'read'), ('proj', 'write');
 
     -- role on fsitem for the role path cases
     insert into const.resource_role (code, resource_type, source, is_active)
-    values ('fsitem_editor', 'fsitem', 'test', true)
-    on conflict do nothing;
+    values ('fsitem_editor', 'fsitem', 'test', true);
 
     insert into const.resource_role_flag (resource_role_code, access_flag_code)
-    values ('fsitem_editor', 'read'), ('fsitem_editor', 'write')
-    on conflict do nothing;
+    values ('fsitem_editor', 'read'), ('fsitem_editor', 'write');
 
     perform unsecure.ensure_resource_access_partition('fsitem');
     perform unsecure.ensure_resource_access_partition('proj');

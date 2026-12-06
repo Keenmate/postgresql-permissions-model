@@ -1,13 +1,28 @@
 -- ============================================================================
--- delete_provider returns provider_id and journals event 16003
+-- denial: delete_provider needs providers.delete_provider in tenant 1
 -- ============================================================================
-
 -- prov_test_ensure has no FK dependencies
 do $$
 begin
     perform pg_temp.ctx_set('ensure_id', (select p.provider_id from auth.provider p where p.code = 'prov_test_ensure'));
+end $$;
+
+select pg_temp.expect_raises('select auth.delete_provider(''prov_test'', {prov_none}, ''prov-test-del-deny'', ''prov_test_ensure'')'
+    , '32001', 'caller without providers.delete_provider cannot delete a provider');
+
+select pg_temp.expect_raises('select auth.delete_provider(''prov_test'', {admin_b}, ''prov-test-del-deny-b'', ''prov_test_ensure'', {b})'
+    , '32001', 'tenant-b admin cannot delete a provider');
+
+select pg_temp.expect_true(exists(select from auth.provider p where p.provider_id = pg_temp.ctx_int('ensure_id'))
+    , 'provider still exists after the denied deletes');
+
+-- ============================================================================
+-- delete_provider returns provider_id and journals event 16003
+-- ============================================================================
+do $$
+begin
     perform pg_temp.ctx_set('del_ret', (select p.__provider_id
-                                        from auth.delete_provider('prov_test', 1, 'prov-test-del', 'prov_test_ensure') p));
+                                        from auth.delete_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-del', 'prov_test_ensure') p));
 end $$;
 
 select pg_temp.expect_eq(
@@ -23,9 +38,11 @@ select pg_temp.expect_eq(
     , 'deleted and journaled');
 
 -- ============================================================================
--- delete_provider for non-existent code returns no rows
+-- delete_provider for a non-existent code
 -- ============================================================================
--- note: the function returns one row with a null __provider_id, not zero rows
+-- backlog B-07: should return no rows (or raise); it returns one row with a null __provider_id
 select pg_temp.expect_eq(
-    (select p.__provider_id from auth.delete_provider('prov_test', 1, 'prov-test-del2', 'prov_nonexistent_xyz') p)
-    , null::int, 'no rows returned for non-existent provider');
+    (select jsonb_agg(p.__provider_id)
+     from auth.delete_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-del2', 'prov_nonexistent_xyz') p)
+    , jsonb_build_array(null)
+    , 'delete of a non-existent provider returns one row with a null id (current behaviour)');

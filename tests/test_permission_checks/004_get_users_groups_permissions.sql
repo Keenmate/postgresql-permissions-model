@@ -1,35 +1,29 @@
 -- ============================================================================
--- get_users_groups_and_permissions — full permission resolution (as system user 1)
+-- get_users_groups_and_permissions - full resolution by tenant A's resolver
 -- ============================================================================
-do $$
-declare
-    __tenant_id   int;
-    __permissions text[];
-begin
-    perform unsecure.clear_permission_cache('pchk_test', pg_temp.ctx_bigint('user1'), 1);
+select pg_temp.expect_eq(
+    (select string_agg(format('%s|%s|%s', r.__tenant_id = pg_temp.ctx_int('a'), r.__groups, r.__permissions), ';')
+     from auth.get_users_groups_and_permissions('pchk_test', pg_temp.ctx_bigint('resolver'), 'pchk-corr-013'
+         , pg_temp.ctx_bigint('user1'), pg_temp.ctx_int('a')) r)
+    , 't|{fx_pchk_group}|{fx_perm_a,fx_perm_b}', 'user1 resolves to tenant A, its group and both permissions');
 
-    select r.__tenant_id, r.__permissions into __tenant_id, __permissions
-    from auth.get_users_groups_and_permissions('pchk_test', 1, 'pchk-corr-013', pg_temp.ctx_bigint('user1'), 1) r;
-
-    perform pg_temp.expect_eq(
-        format('tenant=%s perm_a=%s perm_b=%s', __tenant_id is not null
-            , 'pchk_test_perm_a' = any (__permissions), 'pchk_test_perm_b' = any (__permissions))
-        , 'tenant=t perm_a=t perm_b=t'
-        , 'Permissions resolved correctly, perms contain pchk_test_perm_a and pchk_test_perm_b');
-end $$;
+select pg_temp.expect_count('select from auth.get_users_groups_and_permissions(''pchk_test'', {resolver}, ''pchk-corr-014'', {user2}, {a})'
+    , 0, 'User without assignments resolves to no tenant');
 
 -- ============================================================================
--- get_users_groups_and_permissions — user without assignments (as system user 1)
+-- denials
 -- ============================================================================
-do $$
-declare
-    __permissions text[];
-begin
-    perform unsecure.clear_permission_cache('pchk_test', pg_temp.ctx_bigint('user2'), 1);
+select pg_temp.expect_raises('select * from auth.get_users_groups_and_permissions(''pchk_test'', {user2}, ''pchk-corr-015'', {user1}, {a})'
+    , '32001', 'User without permission cannot resolve another user');
 
-    select r.__permissions into __permissions
-    from auth.get_users_groups_and_permissions('pchk_test', 1, 'pchk-corr-014', pg_temp.ctx_bigint('user2'), 1) r;
+select pg_temp.expect_raises('select * from auth.get_users_groups_and_permissions(''pchk_test'', {resolver_b}, ''pchk-corr-015'', {user1}, {a})'
+    , '32001', 'Tenant-B resolver cannot resolve in tenant A');
 
-    perform pg_temp.expect_false('pchk_test_perm_a' = any (coalesce(__permissions, array[]::text[]))
-        , 'User without assignments does not have test permission');
-end $$;
+-- backlog B-09: a tenant-B caller should see nothing of user1's tenant-A groups and permissions
+-- (no row, or an error). The function checks the permission in _tenant_id but then calls
+-- unsecure.recalculate_user_permissions(..., null), which returns every tenant of the target.
+select pg_temp.expect_eq(
+    (select string_agg(format('%s|%s', r.__tenant_id = pg_temp.ctx_int('a'), r.__permissions), ';')
+     from auth.get_users_groups_and_permissions('pchk_test', pg_temp.ctx_bigint('resolver_b'), 'pchk-corr-016'
+         , pg_temp.ctx_bigint('user1'), pg_temp.ctx_int('b')) r)
+    , 't|{fx_perm_a,fx_perm_b}', 'Tenant-B resolver reads user1''s tenant-A permissions (current behaviour, see backlog)');

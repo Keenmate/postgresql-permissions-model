@@ -4,10 +4,14 @@
 --   bob      : SSO user on audit02_idp
 --   admin    : full_admin (tenant 1), NOT user 1 - caller for MFA and API keys
 --   auth_svc : seeded svc_authenticator - caller for the login functions
+--   mfa_admin   : mfa.enroll_mfa + mfa.confirm_mfa_enrollment in tenant 1
+--   param_admin : system.update_sys_params in tenant 1
+--   param_admin_b : system.update_sys_params in tenant B only (global op: refused)
+--   nobody   : users.read_users in tenant 1 only
 -- Every call in a transaction-mode suite sees the same now(), so the tests move
 -- locked_until / last_failed_login_at back instead of waiting.
 --
--- context keys: auth_svc, alice, bob, admin
+-- context keys: auth_svc, alice, bob, admin, mfa_admin, param_admin, b, param_admin_b, nobody
 -- ============================================================================
 do $$
 declare
@@ -41,4 +45,9 @@ begin
     perform pg_temp.ctx_set('alice', __alice_id);
     perform pg_temp.ctx_set('bob', __bob_id);
     perform pg_temp.ctx_set('admin', __admin_id);
+
+    perform pg_temp.new_admin('mfa_admin', 1, array['mfa.enroll_mfa', 'mfa.confirm_mfa_enrollment']);
+    perform pg_temp.new_admin('param_admin', 1, array['system.update_sys_params']);
+    perform pg_temp.new_admin('param_admin_b', pg_temp.new_tenant('b'), array['system.update_sys_params']);
+    perform pg_temp.new_admin('nobody', 1, array['users.read_users']);
 end $$;

@@ -27,7 +27,8 @@ select pg_temp.expect_raises('select auth.validate_provider_allows_group_sync(''
 -- ============================================================================
 
 -- re-enable sync on prov_test_cap
-select auth.update_provider('prov_test', 1, 'prov-test-cap-sync', pg_temp.ctx_int('cap'), 'prov_test_cap', 'Provider Cap Test', true, true, true);
+select auth.update_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-cap-sync', pg_temp.ctx_int('cap'), 'prov_test_cap'
+    , 'Provider Cap Test', true, true, true);
 
 select pg_temp.expect_ok('select auth.validate_provider_allows_group_sync(''prov_test_cap'')'
     , 'No error raised for provider with group sync enabled');
@@ -36,18 +37,11 @@ select pg_temp.expect_ok('select auth.validate_provider_allows_group_sync(''prov
 -- create_user_group_mapping rejects provider with allows_group_mapping=false
 -- ============================================================================
 
--- a test group for the mapping attempt
-do $$
-declare
-    __group_id int;
-begin
-    insert into auth.user_group (created_by, updated_by, title, code, tenant_id)
-    values ('prov_test', 'prov_test', 'Cap Test Group', 'prov_test_cap_group', 1)
-    returning user_group_id into __group_id;
-
-    perform pg_temp.ctx_set('group', __group_id);
-end $$;
-
+-- mapper holds groups.create_mapping in tenant a, where the group lives;
 -- prov_test_1 has allows_group_mapping=false (default)
-select pg_temp.expect_raises('select auth.create_user_group_mapping(''prov_test'', 1, ''prov-test-map-reject'', {group}, ''prov_test_1'', ''some_group_id'', ''Some Group'')'
+select pg_temp.expect_raises('select auth.create_user_group_mapping(''prov_test'', {mapper}, ''prov-test-map-reject'', {group}, ''prov_test_1''
+        , ''some_group_id'', ''Some Group'', _tenant_id := {a})'
     , '33016', 'Correctly rejected mapping for non-mapping provider');
+
+select pg_temp.expect_false(exists(select from auth.user_group_mapping m where m.user_group_id = pg_temp.ctx_int('group'))
+    , 'no mapping created for the non-mapping provider');

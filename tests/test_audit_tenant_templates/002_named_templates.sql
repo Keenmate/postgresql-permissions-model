@@ -165,13 +165,13 @@ do $$
 declare
     __full bigint := pg_temp.ctx_bigint('full');
 begin
-    perform auth.update_tenant_template('tt', __full, 'tt', pg_temp.ctx_int('tpl'), 'Granular', null, true);
-    perform auth.update_tenant_template_group('tt', __full, 'tt', pg_temp.ctx_int('tg_readers'), 'Viewers', array['tt_finance'], _is_external := false);
-    perform auth.delete_tenant_template_group_mapping('tt', __full, 'tt'
+    perform auth.update_tenant_template('tt', __full, 'tt-edit', pg_temp.ctx_int('tpl'), 'Granular', null, true);
+    perform auth.update_tenant_template_group('tt', __full, 'tt-edit', pg_temp.ctx_int('tg_readers'), 'Viewers', array['tt_finance'], _is_external := false);
+    perform auth.delete_tenant_template_group_mapping('tt', __full, 'tt-edit'
         , (select m.tenant_template_group_mapping_id from auth.tenant_template_group_mapping m
            where m.tenant_template_group_id = pg_temp.ctx_int('tg_readers')));
-    perform auth.delete_tenant_template_group('tt', __full, 'tt', pg_temp.ctx_int('tg_admins'));
-    perform auth.delete_tenant_template_group('tt', __full, 'tt', pg_temp.ctx_int('tg_finance'));
+    perform auth.delete_tenant_template_group('tt', __full, 'tt-edit', pg_temp.ctx_int('tg_admins'));
+    perform auth.delete_tenant_template_group('tt', __full, 'tt-edit', pg_temp.ctx_int('tg_finance'));
 end $$;
 
 select pg_temp.expect_eq(
@@ -181,8 +181,9 @@ select pg_temp.expect_eq(
      where t.__tenant_template_id = pg_temp.ctx_int('tpl'))
     , 'viewers:Viewers:false:["tt_finance"]:0', 'the edited template');
 select pg_temp.expect_eq(
-    (select count(*) from public.journal j where j.event_id = 11014 and j.keys ->> 'tenant_template' = pg_temp.ctx_get('tpl'))
-    , 12, 'the edits are journaled');
+    (select string_agg(j.data_payload ->> 'change', ',' order by j.journal_id) from public.journal j
+     where j.event_id = 11014 and j.correlation_id = 'tt-edit' and j.keys ->> 'tenant_template' = pg_temp.ctx_get('tpl'))
+    , 'template_updated,group_updated,mapping_deleted,group_deleted,group_deleted', 'the edits are journaled, one row each');
 
 -- tenant X's own mapping uses the rule as well
 delete from auth.user_group_mapping where rule_id = pg_temp.ctx_int('rule_fin');

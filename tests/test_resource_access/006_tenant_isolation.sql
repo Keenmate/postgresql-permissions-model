@@ -47,8 +47,11 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- Grants in separate tenants are independent
 -- ============================================================================
-select pg_temp.expect_true(
-    (select count(*) from auth.resource_access where user_id = pg_temp.ctx_bigint('user_2') and tenant_id = 1) > 0
-        and (select count(*) from auth.resource_access
-             where user_id = pg_temp.ctx_bigint('user_2') and tenant_id = pg_temp.ctx_int('tenant_2')) > 0
-    , 'Tenant grants are independent (grants in both tenants)');
+select pg_temp.expect_eq(
+    (select jsonb_object_agg(case when ra.tenant_id = 1 then 't1' else 't2' end, ra.resource_id)
+     from auth.resource_access ra
+     where ra.user_id = pg_temp.ctx_bigint('user_2')
+       and ra.resource_type = 'document'
+       and ra.resource_id in ('{"id": 3010}'::jsonb, '{"id": 3011}'::jsonb))
+    , '{"t1": {"id": 3010}, "t2": {"id": 3011}}'::jsonb
+    , 'Tenant grants are independent (3010 stored in tenant 1, 3011 in tenant 2)');

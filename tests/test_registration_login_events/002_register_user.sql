@@ -6,7 +6,7 @@ declare
     __corr_id text := 'reg-test-' || gen_random_uuid()::text;
 begin
     perform pg_temp.ctx_set('reg_user1', (select r.__user_id
-        from auth.register_user('reg_test', 1, __corr_id, 'regtest_user1@test.com', '$hash$test123', 'RegTest User 1') r));
+        from auth.register_user('reg_test', pg_temp.ctx_bigint('svc'), __corr_id, 'regtest_user1@test.com', '$hash$test123', 'RegTest User 1') r));
     perform pg_temp.ctx_set('reg_corr', __corr_id);
 end $$;
 
@@ -39,7 +39,7 @@ declare
     __corr_id text := 'reg-test-meta-' || gen_random_uuid()::text;
 begin
     select r.__user_id into __user_id
-    from auth.register_user('reg_test', 1, __corr_id, 'regtest_meta@test.com', '$hash$meta', 'RegTest Meta',
+    from auth.register_user('reg_test', pg_temp.ctx_bigint('svc'), __corr_id, 'regtest_meta@test.com', '$hash$meta', 'RegTest Meta',
         _request_context := '{"ip_address": "192.168.1.1", "user_agent": "TestBrowser/1.0", "origin": "https://test.com"}'::jsonb) r;
 
     select ue.request_context into __ctx
@@ -62,6 +62,12 @@ select pg_temp.expect_eq(
      from auth.user_event ue
      where event_type_code = 'user_registered'
        and target_user_id = pg_temp.ctx_bigint('reg_user1')
-     limit 1)
+       and correlation_id = pg_temp.ctx_get('reg_corr'))
     , '{"provider": "email", "email": "regtest_user1@test.com"}'::jsonb
     , 'user_registered event_data contains email and provider');
+
+-- ============================================================================
+-- a caller without users.register_user is refused
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.register_user(''reg_test'', {nobody}, ''reg-denied'', ''regtest_denied@test.com'', ''$hash$x'', ''RegTest Denied'')'
+    , '32001', 'a user without users.register_user cannot register a user');

@@ -9,6 +9,7 @@ begin
     values ('p18', 'p18', 'normal', 'p18_nobody', 'p18_nobody', 'P18 Nobody', true)
     returning user_id into __nobody;
     perform pg_temp.ctx_set('nobody', __nobody);
+    perform pg_temp.new_admin('abc_registrator', pg_temp.ctx_int('abc'), array['users.register_user']);
 end $$;
 
 select pg_temp.expect_raises('select auth.ensure_user_info(''p18'', {nobody}, ''p18'', ''zed@p18.com'', ''Zed'')'
@@ -16,6 +17,9 @@ select pg_temp.expect_raises('select auth.ensure_user_info(''p18'', {nobody}, ''
 
 select pg_temp.expect_eq((select count(*) from auth.user_info where username = 'zed@p18.com'), 0::bigint
     , 'nothing was created');
+
+select pg_temp.expect_raises('select auth.ensure_user_info(''p18'', {abc_registrator}, ''p18'', ''zed@p18.com'', ''Zed'')'
+    , '32001', 'users.register_user held in tenant ABC only is not enough (tenant 1 needed, 32001)');
 
 select pg_temp.expect_eq((select u.__username from auth.ensure_user_info('p18', 2, 'p18', 'zed@p18.com', 'Zed') u)
     , 'zed@p18.com', 'svc_registrator pre-provisions a user');

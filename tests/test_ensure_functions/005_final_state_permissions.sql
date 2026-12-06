@@ -2,7 +2,7 @@
 -- _is_final_state=true with null source raises error
 -- ============================================================================
 -- the original block matched the message '_source is required ...' (a plain raise exception, P0001)
-select pg_temp.expect_raises('select * from auth.ensure_permissions(''test_ef'', 1, ''test_ensure_functions''
+select pg_temp.expect_raises('select * from auth.ensure_permissions(''test_ef'', {ensurer}, ''test_ensure_functions''
         , ''[{"title": "Dummy Perm"}]''::jsonb, null, true)'
     , 'P0001', 'Correctly raised error for null source');
 
@@ -14,7 +14,7 @@ declare
     __before int;
 begin
     -- 3 permissions with source 'fs_test'
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions',
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions',
         '[
             {"title": "FS Test Root", "is_assignable": false},
             {"title": "FS Child A", "parent_code": "fs_test_root"},
@@ -24,7 +24,7 @@ begin
     select count(*) into __before from auth.permission where source = 'fs_test';
 
     -- only 1 item, but _is_final_state defaults to false
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Test Root", "is_assignable": false}]'::jsonb, 'fs_test');
 
     perform pg_temp.expect_eq(
@@ -39,7 +39,7 @@ end $$;
 do $$
 begin
     -- only root + child_a, final_state=true => child_b is removed
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions',
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions',
         '[
             {"title": "FS Test Root", "is_assignable": false},
             {"title": "FS Child A", "parent_code": "fs_test_root"}
@@ -60,11 +60,11 @@ select pg_temp.expect_eq(
 -- ============================================================================
 do $$
 begin
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "Other Source Perm"}]'::jsonb, 'other_source');
 
     -- final state for the 'fs_test' source
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions',
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions',
         '[
             {"title": "FS Test Root", "is_assignable": false},
             {"title": "FS Child A", "parent_code": "fs_test_root"}
@@ -83,7 +83,7 @@ declare
     __perm_set_id int;
 begin
     -- a permission that will be removed
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Doomed Perm", "parent_code": "fs_test_root"}]'::jsonb, 'fs_test');
 
     select permission_id into __perm_id
@@ -98,10 +98,10 @@ begin
     values ('test_ef', __perm_set_id, __perm_id);
 
     insert into auth.permission_assignment (created_by, permission_id, user_id, tenant_id)
-    values ('test_ef', __perm_id, 1, 1);
+    values ('test_ef', __perm_id, pg_temp.ctx_bigint('holder'), 1);
 
     -- fs_doomed_perm removed via final_state
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions',
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions',
         '[
             {"title": "FS Test Root", "is_assignable": false},
             {"title": "FS Child A", "parent_code": "fs_test_root"}

@@ -81,10 +81,12 @@ select pg_temp.expect_eq((select r.is_active from const.resource_role r where r.
 -- ============================================================================
 -- get_resource_roles returns roles with aggregated flags
 -- ============================================================================
-select pg_temp.expect_true(
-    (select r.__access_flags from auth.get_resource_roles(_resource_type := 'asset') r where r.__code = 'asset_editor')
-        @> array['read', 'write', 'delete', 'export']
-    , 'asset_editor has expected flags');
+select pg_temp.expect_eq(
+    (select jsonb_build_object('source', r.__source, 'is_active', r.__is_active
+                , 'flags', (select array_agg(x order by x) from unnest(r.__access_flags) x))
+     from auth.get_resource_roles(_resource_type := 'asset') r where r.__code = 'asset_editor')
+    , '{"source": "test_roles", "is_active": true, "flags": ["delete", "export", "read", "write"]}'::jsonb
+    , 'asset_editor has exactly its 4 flags and its source');
 
 -- ============================================================================
 -- get_resource_role_flags lists flags in a role

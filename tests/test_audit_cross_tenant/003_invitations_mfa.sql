@@ -33,8 +33,8 @@ select pg_temp.expect_eq((select status_code from auth.invitation where invitati
 select pg_temp.expect_count('select from auth.invitation_template where template_id in ({tmpl_a_id}, {tmpl_g_id}) and title <> ''hijacked'''
     , 2, 'A''s and the global template are unchanged');
 select pg_temp.expect_count('select from auth.mfa_policy where mfa_policy_id = {mfa_a_id}', 1, 'A''s MFA policy still exists');
-select pg_temp.expect_count('select from auth.mfa_policy where user_group_id = {ga_id} or (tenant_id is null and created_by = ''t'')'
-    , 0, 'no MFA policy created for A''s group or globally');
+select pg_temp.expect_eq((select count(*) from auth.mfa_policy), pg_temp.ctx_bigint('mfa_count')
+    , 'no MFA policy created (for A''s group, globally or anywhere)');
 
 -- ============================================================================
 -- Own tenant still works: admin_b revokes an invitation of B

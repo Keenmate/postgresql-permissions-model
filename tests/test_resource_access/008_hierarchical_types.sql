@@ -7,31 +7,25 @@
 do $$
 begin
     insert into const.resource_type (code, source, path, key_schema)
-    values ('project', 'test', 'project'::ext.ltree, '{"project_id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('project', 'test', 'project'::ext.ltree, '{"project_id": "bigint"}'::jsonb);
 
     insert into const.resource_type_flag (resource_type_code, access_flag_code)
-    values ('project', 'read'), ('project', 'write'), ('project', 'delete'), ('project', 'share')
-    on conflict do nothing;
+    values ('project', 'read'), ('project', 'write'), ('project', 'delete'), ('project', 'share');
 
     perform unsecure.ensure_resource_access_partition('project');
 
     -- child types with composite key_schema
     insert into const.resource_type (code, source, path, key_schema)
-    values ('project.documents', 'test', 'project.documents'::ext.ltree, '{"project_id": "bigint", "folder_id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('project.documents', 'test', 'project.documents'::ext.ltree, '{"project_id": "bigint", "folder_id": "bigint"}'::jsonb);
 
     insert into const.resource_type_flag (resource_type_code, access_flag_code)
-    values ('project.documents', 'read'), ('project.documents', 'write'), ('project.documents', 'delete'), ('project.documents', 'export')
-    on conflict do nothing;
+    values ('project.documents', 'read'), ('project.documents', 'write'), ('project.documents', 'delete'), ('project.documents', 'export');
 
     insert into const.resource_type (code, source, path, key_schema)
-    values ('project.invoices', 'test', 'project.invoices'::ext.ltree, '{"project_id": "bigint", "invoice_id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('project.invoices', 'test', 'project.invoices'::ext.ltree, '{"project_id": "bigint", "invoice_id": "bigint"}'::jsonb);
 
     insert into const.resource_type_flag (resource_type_code, access_flag_code)
-    values ('project.invoices', 'read'), ('project.invoices', 'write'), ('project.invoices', 'approve')
-    on conflict do nothing;
+    values ('project.invoices', 'read'), ('project.invoices', 'write'), ('project.invoices', 'approve');
 
     -- children share the parent's partition (root extracted via split_part)
     perform unsecure.ensure_resource_access_partition('project.documents');

@@ -57,9 +57,9 @@ end $$;
 -- get_resource_access_matrix includes role-derived flags
 -- (user_2 has asset_editor via group on asset 200 = read, write, delete, export)
 -- ============================================================================
-select pg_temp.expect_true(
+select pg_temp.expect_eq(
     (select array_agg(distinct m.__access_flag order by m.__access_flag)
      from auth.get_resource_access_matrix(pg_temp.ctx_bigint('user_2'), 'test-hier-4', 'asset', '{"id": 200}'::jsonb) m
      where m.__resource_type = 'asset')
-        @> array['read', 'write', 'delete', 'export']
-    , 'Matrix includes role-derived flags');
+    , array['delete', 'export', 'read', 'write']
+    , 'Matrix has exactly the role-derived flags');

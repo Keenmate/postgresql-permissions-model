@@ -1,146 +1,188 @@
 -- ============================================================================
--- newly created group is internal (is_external=false)
+-- auth.set_user_group_as_external: permission and tenant checks
 -- ============================================================================
-select pg_temp.expect_eq((select is_external from auth.user_group where user_group_id = pg_temp.ctx_int('group1'))
-    , false, 'group is internal');
+select pg_temp.expect_raises('select auth.set_user_group_as_external(''gt_test'', {reader}, ''gt-ext-d'', {group1}, {a})'
+    , '32001', 'set_user_group_as_external without groups.update_group');
+
+select pg_temp.expect_raises('select auth.set_user_group_as_external(''gt_test'', {admin_b}, ''gt-ext-e'', {group1}, {b})'
+    , '33011', 'set_user_group_as_external on A''s group by the admin of B');
 
 -- ============================================================================
 -- set_user_group_as_external sets is_external=true
 -- ============================================================================
-select auth.set_user_group_as_external('gt_test', 1, 'gt-ext1', pg_temp.ctx_int('group1'));
+select pg_temp.ctx_set('before', (select is_external from auth.user_group where user_group_id = pg_temp.ctx_int('group1')));
 
-select pg_temp.expect_eq((select is_external from auth.user_group where user_group_id = pg_temp.ctx_int('group1'))
-    , true, 'group set to external');
+select auth.set_user_group_as_external('gt_test', pg_temp.ctx_bigint('admin'), 'gt-ext1', pg_temp.ctx_int('group1'), pg_temp.ctx_int('a'));
 
--- ============================================================================
--- set_user_group_as_external removes manual members
--- ============================================================================
-do $$
-declare
-    __group_id int;
-begin
-    select g.__user_group_id from auth.create_user_group('gt_test', 1, 'gt-ext-mem', 'GT Test External Members') g
-    into __group_id;
-
-    -- system user (id=1) as manual member
-    perform auth.create_user_group_member('gt_test', 1, 'gt-ext-mem', __group_id, 1);
-    perform pg_temp.assert_true(exists(select from auth.user_group_member
-                                       where user_group_id = __group_id and member_type_code = 'manual')
-        , 'manual member not created');
-
-    perform auth.set_user_group_as_external('gt_test', 1, 'gt-ext-mem', __group_id);
-
-    perform pg_temp.expect_eq((select count(*) from auth.user_group_member
-                               where user_group_id = __group_id and member_type_code = 'manual')
-        , 0::bigint, 'manual members removed after set_external');
-end $$;
+select pg_temp.expect_eq(
+    format('%s -> %s', pg_temp.ctx_bool('before'), (select is_external from auth.user_group where user_group_id = pg_temp.ctx_int('group1')))
+    , 'f -> t', 'group1 switched from internal to external (denied calls changed nothing)');
 
 -- ============================================================================
 -- set_user_group_as_external journals action=set_external
 -- ============================================================================
 select pg_temp.expect_eq(
-    (select j.data_payload ->> 'action' from public.journal j
-     where j.event_id = 13002 and j.created_by = 'gt_test' and j.correlation_id = 'gt-ext1'
-     order by j.created_at desc limit 1)
-    , 'set_external', 'journal correct (set_external)');
+    (select jsonb_agg(jsonb_build_object('action', j.data_payload ->> 'action', 'user_id', j.user_id, 'tenant_id', j.tenant_id))
+     from public.journal j
+     where j.event_id = 13002 and j.correlation_id = 'gt-ext1' and j.keys ->> 'group' = pg_temp.ctx_get('group1'))
+    , jsonb_build_array(jsonb_build_object('action', 'set_external', 'user_id', pg_temp.ctx_bigint('admin'), 'tenant_id', pg_temp.ctx_int('a')))
+    , 'journal correct (set_external)');
 
 -- ============================================================================
--- set_user_group_as_hybrid sets is_external=false (keeps mappings)
+-- set_user_group_as_external removes manual members
 -- ============================================================================
--- group1 is currently external
-select auth.set_user_group_as_hybrid('gt_test', 1, 'gt-hyb1', pg_temp.ctx_int('group1'));
+select auth.create_user_group_member('gt_test', pg_temp.ctx_bigint('admin'), 'gt-ext-mem', pg_temp.ctx_int('ext_mem'), pg_temp.ctx_bigint('member'), pg_temp.ctx_int('a'));
+
+select pg_temp.ctx_set('before', (select count(*) from auth.user_group_member
+                                  where user_group_id = pg_temp.ctx_int('ext_mem') and member_type_code = 'manual'));
+
+select auth.set_user_group_as_external('gt_test', pg_temp.ctx_bigint('admin'), 'gt-ext-mem', pg_temp.ctx_int('ext_mem'), pg_temp.ctx_int('a'));
+
+select pg_temp.expect_eq(
+    format('%s -> %s', pg_temp.ctx_get('before')
+        , (select count(*) from auth.user_group_member where user_group_id = pg_temp.ctx_int('ext_mem')))
+    , '1 -> 0', 'manual members removed after set_external');
+
+-- ============================================================================
+-- set_user_group_as_hybrid sets is_external=false and keeps mappings
+-- ============================================================================
+-- group1 is external now; give it a mapping that must survive
+select auth.create_user_group_mapping('gt_test', pg_temp.ctx_bigint('admin'), 'gt-hyb-map', pg_temp.ctx_int('group1')
+    , pg_temp.ctx_get('prov'), 'hyb-obj', 'Hybrid Object', _tenant_id := pg_temp.ctx_int('a'));
+
+select pg_temp.expect_raises('select auth.set_user_group_as_hybrid(''gt_test'', {reader}, ''gt-hyb-d'', {group1}, {a})'
+    , '32001', 'set_user_group_as_hybrid without groups.update_group');
+
+select pg_temp.expect_raises('select auth.set_user_group_as_hybrid(''gt_test'', {admin_b}, ''gt-hyb-e'', {group1}, {b})'
+    , '33011', 'set_user_group_as_hybrid on A''s group by the admin of B');
 
 select pg_temp.expect_eq((select is_external from auth.user_group where user_group_id = pg_temp.ctx_int('group1'))
-    , false, 'group set to hybrid');
+    , true, 'denied set_hybrid calls left group1 external');
+
+select auth.set_user_group_as_hybrid('gt_test', pg_temp.ctx_bigint('admin'), 'gt-hyb1', pg_temp.ctx_int('group1'), pg_temp.ctx_int('a'));
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object('is_external', ug.is_external
+                             , 'mappings', (select jsonb_agg(m.mapped_object_id) from auth.user_group_mapping m where m.user_group_id = ug.user_group_id))
+     from auth.user_group ug
+     where ug.user_group_id = pg_temp.ctx_int('group1'))
+    , jsonb_build_object('is_external', false, 'mappings', jsonb_build_array('hyb-obj'))
+    , 'group set to hybrid, mapping kept');
 
 -- ============================================================================
 -- set_user_group_as_hybrid journals action=set_hybrid
 -- ============================================================================
 select pg_temp.expect_eq(
-    (select j.data_payload ->> 'action' from public.journal j
-     where j.event_id = 13002 and j.created_by = 'gt_test' and j.correlation_id = 'gt-hyb1'
-     order by j.created_at desc limit 1)
-    , 'set_hybrid', 'journal correct (set_hybrid)');
+    (select jsonb_agg(jsonb_build_object('action', j.data_payload ->> 'action', 'user_id', j.user_id, 'tenant_id', j.tenant_id))
+     from public.journal j
+     where j.event_id = 13002 and j.correlation_id = 'gt-hyb1' and j.keys ->> 'group' = pg_temp.ctx_get('group1'))
+    , jsonb_build_array(jsonb_build_object('action', 'set_hybrid', 'user_id', pg_temp.ctx_bigint('admin'), 'tenant_id', pg_temp.ctx_int('a')))
+    , 'journal correct (set_hybrid)');
 
 -- ============================================================================
--- set_user_group_as_internal removes non-manual members and mappings
+-- set_user_group_as_internal removes non-manual members and mappings, keeps manual members
 -- ============================================================================
-do $$
-declare
-    __group_id int;
-begin
-    select g.__user_group_id from auth.create_user_group('gt_test', 1, 'gt-int1', 'GT Test Internal Switch') g
-    into __group_id;
+-- int_group: a manual member, a mapping and an external member through that mapping (hybrid)
+select pg_temp.add_member(pg_temp.ctx_int('int_group'), pg_temp.ctx_bigint('member'), pg_temp.ctx_int('a'));
 
-    perform auth.set_user_group_as_external('gt_test', 1, 'gt-int1', __group_id);
-    perform auth.create_user_group_mapping('gt_test', 1, 'gt-int1', __group_id
-        , 'gt_test_prov', 'ext-obj-1', 'External Object 1');
-    perform pg_temp.assert_true(exists(select from auth.user_group_mapping where user_group_id = __group_id)
-        , 'mapping not created');
+select pg_temp.ctx_set('int_mapping', (select m.__user_group_mapping_id
+    from auth.create_user_group_mapping('gt_test', pg_temp.ctx_bigint('admin'), 'gt-int-map', pg_temp.ctx_int('int_group')
+             , pg_temp.ctx_get('prov'), 'ext-obj-1', 'External Object 1', _tenant_id := pg_temp.ctx_int('a')) m));
 
-    perform auth.set_user_group_as_internal('gt_test', 1, 'gt-int1', __group_id);
-    perform pg_temp.ctx_set('int_group', __group_id);
-end $$;
+insert into auth.user_group_member (created_by, user_group_id, user_id, mapping_id, member_type_code)
+values ('gt_test', pg_temp.ctx_int('int_group'), pg_temp.ctx_bigint('member'), pg_temp.ctx_int('int_mapping'), 'external');
+
+select pg_temp.expect_raises('select auth.set_user_group_as_internal(''gt_test'', {reader}, ''gt-int-d'', {int_group}, {a})'
+    , '32001', 'set_user_group_as_internal without groups.update_group');
+
+select pg_temp.expect_raises('select auth.set_user_group_as_internal(''gt_test'', {admin_b}, ''gt-int-e'', {int_group}, {b})'
+    , '33011', 'set_user_group_as_internal on A''s group by the admin of B');
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object('members', (select count(*) from auth.user_group_member where user_group_id = pg_temp.ctx_int('int_group'))
+                             , 'mappings', (select count(*) from auth.user_group_mapping where user_group_id = pg_temp.ctx_int('int_group'))))
+    , jsonb_build_object('members', 2, 'mappings', 1), 'denied set_internal calls left members and mapping in place');
+
+select auth.set_user_group_as_internal('gt_test', pg_temp.ctx_bigint('admin'), 'gt-int1', pg_temp.ctx_int('int_group'), pg_temp.ctx_int('a'));
 
 select pg_temp.expect_eq(
     (select jsonb_build_object('is_external', ug.is_external, 'is_synced', ug.is_synced
+                             , 'members', (select jsonb_agg(jsonb_build_object('user_id', m.user_id, 'type', m.member_type_code))
+                                           from auth.user_group_member m where m.user_group_id = ug.user_group_id)
                              , 'mappings', (select count(*) from auth.user_group_mapping m where m.user_group_id = ug.user_group_id))
      from auth.user_group ug
      where ug.user_group_id = pg_temp.ctx_int('int_group'))
-    , jsonb_build_object('is_external', false, 'is_synced', false, 'mappings', 0), 'group set to internal');
+    , jsonb_build_object('is_external', false, 'is_synced', false
+        , 'members', jsonb_build_array(jsonb_build_object('user_id', pg_temp.ctx_bigint('member'), 'type', 'manual'))
+        , 'mappings', 0)
+    , 'group set to internal: external member and mapping gone, manual member kept');
 
 -- ============================================================================
 -- set_user_group_as_internal journals action=set_internal
 -- ============================================================================
 select pg_temp.expect_eq(
-    (select j.data_payload ->> 'action' from public.journal j
-     where j.event_id = 13002 and j.created_by = 'gt_test' and j.correlation_id = 'gt-int1'
-       and j.data_payload ->> 'action' = 'set_internal'
-     order by j.created_at desc limit 1)
-    , 'set_internal', 'journal correct (set_internal)');
+    (select jsonb_agg(jsonb_build_object('action', j.data_payload ->> 'action', 'user_id', j.user_id, 'tenant_id', j.tenant_id))
+     from public.journal j
+     where j.event_id = 13002 and j.correlation_id = 'gt-int1' and j.keys ->> 'group' = pg_temp.ctx_get('int_group'))
+    , jsonb_build_array(jsonb_build_object('action', 'set_internal', 'user_id', pg_temp.ctx_bigint('admin'), 'tenant_id', pg_temp.ctx_int('a')))
+    , 'journal correct (set_internal)');
 
 -- ============================================================================
 -- create_external_user_group creates group with mapping in one call
 -- ============================================================================
+select pg_temp.expect_raises('select auth.create_external_user_group(''gt_test'', {reader}, ''gt-cext-d'', ''GT Denied'', ''{prov}'', true, true, ''denied-obj'', _tenant_id := {a})'
+    , '32001', 'create_external_user_group without groups.create_group');
+
+select pg_temp.expect_raises('select auth.create_external_user_group(''gt_test'', {admin_b}, ''gt-cext-e'', ''GT Denied B'', ''{prov}'', true, true, ''denied-obj'', _tenant_id := {a})'
+    , '32001', 'create_external_user_group in A by the admin of B');
+
 select pg_temp.ctx_set('ext_group', (select g.__user_group_id
-    from auth.create_external_user_group('gt_test', 1, 'gt-cext1', 'GT Test Created External', 'gt_test_prov'
-             , true, true, 'ext-obj-auto', 'Auto External Object') g));
+    from auth.create_external_user_group('gt_test', pg_temp.ctx_bigint('admin'), 'gt-cext1', 'GT Test Created External', pg_temp.ctx_get('prov')
+             , true, true, 'Ext-Obj-Auto', 'Auto External Object', _tenant_id := pg_temp.ctx_int('a')) g));
 
 select pg_temp.expect_eq(
-    (select jsonb_build_object('is_external', ug.is_external
-                             , 'mappings', (select count(*) from auth.user_group_mapping m where m.user_group_id = ug.user_group_id)
-                             , 'provider', (select min(m.provider_code) from auth.user_group_mapping m where m.user_group_id = ug.user_group_id))
+    (select jsonb_build_object('tenant_id', ug.tenant_id, 'title', ug.title, 'is_external', ug.is_external
+                             , 'mappings', (select jsonb_agg(jsonb_build_object('provider', m.provider_code, 'object_id', m.mapped_object_id
+                                                                               , 'object_name', m.mapped_object_name, 'role', m.mapped_role))
+                                            from auth.user_group_mapping m where m.user_group_id = ug.user_group_id))
      from auth.user_group ug
      where ug.user_group_id = pg_temp.ctx_int('ext_group'))
-    , jsonb_build_object('is_external', true, 'mappings', 1, 'provider', 'gt_test_prov')
-    , 'external group with mapping created');
+    , jsonb_build_object('tenant_id', pg_temp.ctx_int('a'), 'title', 'GT Test Created External', 'is_external', true
+        , 'mappings', jsonb_build_array(jsonb_build_object('provider', pg_temp.ctx_get('prov'), 'object_id', 'ext-obj-auto'
+                                                         , 'object_name', 'Auto External Object', 'role', null)))
+    , 'external group with mapping created in A');
 
 -- ============================================================================
 -- create_external_user_group with mapped_role instead of mapped_object_id
 -- ============================================================================
 select pg_temp.ctx_set('role_group', (select g.__user_group_id
-    from auth.create_external_user_group('gt_test', 1, 'gt-cext2', 'GT Test External With Role', 'gt_test_prov'
-             , true, true, null, null, 'admin_role') g));
+    from auth.create_external_user_group('gt_test', pg_temp.ctx_bigint('admin'), 'gt-cext2', 'GT Test External With Role', pg_temp.ctx_get('prov')
+             , true, true, null, null, 'admin_role', pg_temp.ctx_int('a')) g));
 
 select pg_temp.expect_eq(
-    (select mapped_role from auth.user_group_mapping where user_group_id = pg_temp.ctx_int('role_group'))
-    , 'admin_role', 'external group with mapped_role');
+    (select jsonb_agg(jsonb_build_object('object_id', mapped_object_id, 'role', mapped_role))
+     from auth.user_group_mapping where user_group_id = pg_temp.ctx_int('role_group'))
+    , jsonb_build_array(jsonb_build_object('object_id', null, 'role', 'admin_role'))
+    , 'external group with mapped_role');
 
 -- ============================================================================
--- round-trip: internal -> external -> hybrid -> internal
+-- round-trip on group1 (hybrid now): external -> hybrid -> internal
 -- ============================================================================
-do $$
-declare
-    __group_id int := pg_temp.ctx_int('group1');
-begin
-    -- currently hybrid
-    perform auth.set_user_group_as_external('gt_test', 1, 'gt-rt1', __group_id);
-    perform pg_temp.assert_eq((select is_external from auth.user_group where user_group_id = __group_id), true, 'step external');
+select auth.set_user_group_as_external('gt_test', pg_temp.ctx_bigint('admin'), 'gt-rt1', pg_temp.ctx_int('group1'), pg_temp.ctx_int('a'));
 
-    perform auth.set_user_group_as_hybrid('gt_test', 1, 'gt-rt2', __group_id);
-    perform pg_temp.assert_eq((select is_external from auth.user_group where user_group_id = __group_id), false, 'step hybrid');
+select pg_temp.expect_eq((select is_external from auth.user_group where user_group_id = pg_temp.ctx_int('group1'))
+    , true, 'round trip: external');
 
-    perform auth.set_user_group_as_internal('gt_test', 1, 'gt-rt3', __group_id);
-    perform pg_temp.expect_eq((select is_external from auth.user_group where user_group_id = __group_id)
-        , false, 'round-trip type switching completed');
-end $$;
+select auth.set_user_group_as_hybrid('gt_test', pg_temp.ctx_bigint('admin'), 'gt-rt2', pg_temp.ctx_int('group1'), pg_temp.ctx_int('a'));
+
+select pg_temp.expect_eq((select is_external from auth.user_group where user_group_id = pg_temp.ctx_int('group1'))
+    , false, 'round trip: hybrid');
+
+select auth.set_user_group_as_internal('gt_test', pg_temp.ctx_bigint('admin'), 'gt-rt3', pg_temp.ctx_int('group1'), pg_temp.ctx_int('a'));
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object('is_external', ug.is_external
+                             , 'mappings', (select count(*) from auth.user_group_mapping m where m.user_group_id = ug.user_group_id))
+     from auth.user_group ug
+     where ug.user_group_id = pg_temp.ctx_int('group1'))
+    , jsonb_build_object('is_external', false, 'mappings', 0), 'round trip: internal, mapping removed');

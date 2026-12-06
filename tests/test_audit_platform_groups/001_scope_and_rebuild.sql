@@ -50,8 +50,14 @@ select pg_temp.expect_eq(
     , 'eu_support:false:2:1,fgh_key_account:false:1:0,global_support:true:0:1'
     , 'get_platform_groups shows the scopes');
 
-select pg_temp.expect_raises('update auth.user_group set is_platform = true where user_group_id = (select user_group_id from auth.user_group where tenant_id = {abc} limit 1)'
-    , '23514', 'a platform group outside tenant 1');
+-- through the API: the scope of a tenant group can't be set
+select pg_temp.expect_raises('select auth.update_platform_group_scope(''pg'', {full}, ''pg'', (select user_group_id from auth.user_group where tenant_id = {abc} and code = ''tenant_members''), true)'
+    , '33011', 'update_platform_group_scope on an ABC group');
+select pg_temp.expect_count('select from auth.user_group where tenant_id = {abc} and (is_platform or is_for_all_tenants)'
+    , 0, 'no ABC group became a platform group');
+-- and the table refuses it
+select pg_temp.expect_raises('update auth.user_group set is_platform = true where user_group_id = (select user_group_id from auth.user_group where tenant_id = {abc} and code = ''tenant_members'')'
+    , '23514', 'a platform group outside tenant 1 (table constraint)');
 
 -- ============================================================================
 -- The permission rebuild: platform members hold the group's perm set in the

@@ -43,19 +43,27 @@ end $$;
 -- ============================================================================
 -- System sys_params can be updated but not deleted; lockout values are validated
 -- ============================================================================
-do $$
-begin
-    perform pg_temp.assert_raises('delete from const.sys_param where group_code = ''login_lockout'' and code = ''lockout_durations_minutes'''
-        , '31015', 'delete a system sys_param');
-    perform pg_temp.assert_raises('update const.sys_param set is_system = false where group_code = ''login_lockout'' and code = ''window_minutes'''
-        , '31015', 'unset is_system');
-    perform pg_temp.assert_raises('select auth.update_sys_param(1, ''login_lockout'', ''lockout_durations_minutes'', ''15,1h'')'
-        , '31016', 'invalid lockout durations');
-    perform pg_temp.assert_raises('select auth.update_sys_param(1, ''login_lockout'', ''max_failed_attempts'', ''0'', 0)'
-        , '31016', 'max_failed_attempts 0');
+select pg_temp.expect_raises('delete from const.sys_param where group_code = ''login_lockout'' and code = ''lockout_durations_minutes'''
+    , '31015', 'delete a system sys_param');
+select pg_temp.expect_raises('update const.sys_param set is_system = false where group_code = ''login_lockout'' and code = ''window_minutes'''
+    , '31015', 'unset is_system');
+select pg_temp.expect_raises('select auth.update_sys_param({param_admin}, ''login_lockout'', ''lockout_durations_minutes'', ''15,1h'')'
+    , '31016', 'invalid lockout durations');
+select pg_temp.expect_raises('select auth.update_sys_param({param_admin}, ''login_lockout'', ''max_failed_attempts'', ''0'', 0)'
+    , '31016', 'max_failed_attempts 0');
 
-    perform auth.update_sys_param(1, 'login_lockout', 'max_failed_attempts', '7', 7);
-    perform pg_temp.expect_eq(
-        (select number_value from const.sys_param where group_code = 'login_lockout' and code = 'max_failed_attempts')
-        , 7, 'delete 31015, unset is_system 31015, invalid values 31016, valid update applied');
-end $$;
+-- update_sys_param is global: it needs system.update_sys_params in tenant 1
+select pg_temp.expect_raises('select auth.update_sys_param({nobody}, ''login_lockout'', ''max_failed_attempts'', ''9'', 9)'
+    , '32001', 'update_sys_param without system.update_sys_params');
+select pg_temp.expect_raises('select auth.update_sys_param({param_admin_b}, ''login_lockout'', ''max_failed_attempts'', ''9'', 9)'
+    , '32001', 'update_sys_param with the permission in tenant B only');
+select pg_temp.expect_eq(
+    (select number_value from const.sys_param where group_code = 'login_lockout' and code = 'max_failed_attempts')
+    , 5::bigint, 'max_failed_attempts is still 5');
+
+select pg_temp.expect_eq(
+    (select p.number_value from auth.update_sys_param(pg_temp.ctx_bigint('param_admin'), 'login_lockout', 'max_failed_attempts', '7', 7) p)
+    , 7::bigint, 'param_admin updates max_failed_attempts');
+select pg_temp.expect_eq(
+    (select number_value from const.sys_param where group_code = 'login_lockout' and code = 'max_failed_attempts')
+    , 7::bigint, 'max_failed_attempts is 7');

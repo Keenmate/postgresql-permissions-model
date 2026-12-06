@@ -1,33 +1,47 @@
 -- ============================================================================
--- SETUP: two users, a group with user1, MFA enrolled + confirmed for user1
+-- SETUP: tenants A and B, a policy admin in tenant 1 (global policies), in A
+-- and in B, an MFA reset admin in tenant 1, a caller without permissions, two
+-- users and a group in A with user1. MFA is enrolled + confirmed for user1.
+-- No call in this suite runs as user 1.
+--
+-- context keys:
+--   pol_a, pol_b      tenant ids
+--   pol_admin         create / delete / get MFA policies + mfa.get_mfa_status in tenant 1
+--   pol_admin_a       the same in tenant A
+--   pol_admin_b       the same plus mfa.reset_mfa in tenant B only
+--   pol_reset_admin   mfa.reset_mfa in tenant 1
+--   pol_nobody        user without any permission
+--   pol_enroller      enroll + confirm in tenant 1 (setup only)
+--   pol_user1, pol_user2  targets; pol_user1 is a member of pol_grp
+--   pol_unconfirmed   user with an unconfirmed enrollment (002)
+--   pol_grp           group in A
+--   global_policy, tenant_policy, group_policy, user_policy   policy ids (003-008)
+--   old_hashes, new_hashes, r   recovery code hashes / reset_mfa result (001)
 -- ============================================================================
 do $$
 declare
-    __user1_id bigint;
-    __user2_id bigint;
-    __group_id integer;
+    __a       int    := pg_temp.new_tenant('pol_a');
+    __b       int    := pg_temp.new_tenant('pol_b');
+    __g       int    := pg_temp.new_group('pol_grp', __a);
+    __u1      bigint := pg_temp.new_user('pol_user1');
+    __pol     text[] := array['mfa.mfa_policy.create_mfa_policy', 'mfa.mfa_policy.delete_mfa_policy'
+        , 'mfa.mfa_policy.get_mfa_policies', 'mfa.get_mfa_status'];
 begin
-    insert into auth.user_info (created_by, updated_by, username, original_username, email, display_name, user_type_code, is_active, is_locked, can_login)
-    values ('test', 'test', 'test_mfapol_user1', 'test_mfapol_user1', 'mfapol1@test.com', 'MFA Policy User 1', 'normal', true, false, true)
-    returning user_id into __user1_id;
+    perform pg_temp.new_user('pol_user2');
+    perform pg_temp.new_user('pol_unconfirmed');
+    perform pg_temp.new_user('pol_nobody');
+    perform pg_temp.new_admin('pol_admin', 1, __pol);
+    perform pg_temp.new_admin('pol_admin_a', __a, __pol);
+    perform pg_temp.new_admin('pol_admin_b', __b, __pol || array['mfa.reset_mfa']);
+    perform pg_temp.new_admin('pol_reset_admin', 1, array['mfa.reset_mfa']);
+    perform pg_temp.new_admin('pol_enroller', 1, array['mfa.enroll_mfa', 'mfa.confirm_mfa_enrollment']);
+    perform pg_temp.add_member(__g, __u1, __a);
+end $$;
 
-    insert into auth.user_info (created_by, updated_by, username, original_username, email, display_name, user_type_code, is_active, is_locked, can_login)
-    values ('test', 'test', 'test_mfapol_user2', 'test_mfapol_user2', 'mfapol2@test.com', 'MFA Policy User 2', 'normal', true, false, true)
-    returning user_id into __user2_id;
-
-    insert into auth.user_group (created_by, updated_by, tenant_id, title, code, is_active, is_external)
-    values ('test', 'test', 1, 'MFA Policy Test Group', 'mfapol_test_group', true, false)
-    returning user_group_id into __group_id;
-
-    insert into auth.user_group_member (created_by, user_group_id, user_id)
-    values ('test', __group_id, __user1_id);
-
-    perform auth.enroll_mfa('test', 1, 'test-corr-mfapol-setup', __user1_id, 'totp', 'encrypted_secret_for_test');
-    perform auth.confirm_mfa_enrollment('test', 1, 'test-corr-mfapol-setup', __user1_id, 'totp', true);
-
-    perform pg_temp.ctx_set('user1', __user1_id);
-    perform pg_temp.ctx_set('user2', __user2_id);
-    perform pg_temp.ctx_set('group', __group_id);
+do $$
+begin
+    perform auth.enroll_mfa('test', pg_temp.ctx_bigint('pol_enroller'), 'test-corr-mfapol-setup', pg_temp.ctx_bigint('pol_user1'), 'totp', 'encrypted_secret_for_test');
+    perform auth.confirm_mfa_enrollment('test', pg_temp.ctx_bigint('pol_enroller'), 'test-corr-mfapol-setup', pg_temp.ctx_bigint('pol_user1'), 'totp', true);
 end $$;
 
 -- ============================================================================

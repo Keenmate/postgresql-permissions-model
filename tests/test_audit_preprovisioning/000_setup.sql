@@ -6,8 +6,12 @@
 --   FGH : Tenant Members <- Azure fgh + Azure abc
 --         Tenant Admins  <- Azure fghadmins + individual members
 --   svc_registrator (2) pre-provisions, svc_authenticator (3) logs users in
+--   (the setup and the group-member steps run as the system / user 1; the calls
+--   under test run as the service users or dedicated users)
 --
--- context keys: abc, cde, fgh, cde_admins, fgh_admins
+-- context keys: abc, cde, fgh, cde_admins, fgh_admins, nobody, abc_registrator (001),
+--               dan, ivy, dan_login, ivy_login (002), eve_login, frank, frank_login, gina,
+--               hank, hank_login (003)
 -- ============================================================================
 do $$
 declare

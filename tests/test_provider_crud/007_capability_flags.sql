@@ -4,7 +4,8 @@
 do $$
 begin
     perform pg_temp.ctx_set('cap', (select p.__provider_id
-                                    from auth.create_provider('prov_test', 1, 'prov-test-cap', 'prov_test_cap', 'Provider Cap Test', true, true, true) p));
+                                    from auth.create_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-cap'
+                                        , 'prov_test_cap', 'Provider Cap Test', true, true, true) p));
 end $$;
 
 select pg_temp.expect_eq(
@@ -17,7 +18,8 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- update_provider modifies capability flags and journals them
 -- ============================================================================
-select auth.update_provider('prov_test', 1, 'prov-test-cap-upd', pg_temp.ctx_int('cap'), 'prov_test_cap', 'Provider Cap Test', true, true, false);
+select auth.update_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-cap-upd', pg_temp.ctx_int('cap')
+    , 'prov_test_cap', 'Provider Cap Test', true, true, false);
 
 select pg_temp.expect_eq(
     jsonb_build_object('mapping', (select p.allows_group_mapping from auth.provider p where p.provider_id = pg_temp.ctx_int('cap'))

@@ -95,6 +95,17 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- get_resource_role_assignments returns data
 -- ============================================================================
-select pg_temp.expect_true(
-    (select count(*) from auth.get_resource_role_assignments(pg_temp.ctx_bigint('admin'), 'test-rra-8', 'asset', '{"id": 100}'::jsonb)) >= 1
-    , 'assignment(s) found on asset 100');
+select pg_temp.expect_eq(
+    (select jsonb_agg(jsonb_build_object('user_id', a.__user_id, 'group_id', a.__user_group_id, 'role', a.__role_code
+                , 'flags', a.__access_flags, 'granted_by', a.__granted_by))
+     from auth.get_resource_role_assignments(pg_temp.ctx_bigint('admin'), 'test-rra-8', 'asset', '{"id": 100}'::jsonb) a)
+    , jsonb_build_array(jsonb_build_object('user_id', pg_temp.ctx_bigint('user_2'), 'group_id', null, 'role', 'asset_reader'
+        , 'flags', array['read'], 'granted_by', pg_temp.ctx_bigint('admin')))
+    , 'asset 100 has exactly user_2''s asset_reader assignment');
+
+-- ============================================================================
+-- a caller without resources.grant_access cannot assign a role (user_3 holds no permission)
+-- ============================================================================
+select pg_temp.expect_raises('select auth.assign_resource_role(''test'', {user_3}, ''test-rra-9'',
+        ''asset'', ''{"id": 150}''::jsonb, _target_user_id := {user_3}, _role_codes := array[''asset_editor''])'
+    , '32001', 'a user without the permission cannot assign a role');

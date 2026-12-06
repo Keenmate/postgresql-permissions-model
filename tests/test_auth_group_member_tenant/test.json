@@ -1,4 +1,4 @@
 {
   "name": "Auth Group Member & Tenant",
-  "description": "Auth-layer group member and tenant functions with permission checks: create/delete member, get members, available tenants, assigned groups"
+  "description": "Auth-layer group member and tenant functions with permission checks: create/delete member, get members, available tenants, assigned groups, is_group_member, can_manage_user_group for permission holders, tenant owners, group owners and managing members; callers without the permission and another tenant's admin or owner are rejected"
 }

@@ -1,28 +1,21 @@
 -- ============================================================================
--- SETUP: owner-to-be, tenant and group (the owner calls run as user 1)
+-- SETUP: tenants A and B, a group in A, the owner-to-be and three callers
+--   own_admin - tenant A: everything in A's tenant_owner perm set (it holds
+--               tenants.assign_owner / assign_group_owner; D-19 makes appointing
+--               a tenant owner require the whole tenant_owner set)
+--   admin_b   - tenant B: the same set in B, nothing in A
+--   plain     - tenant A: tenants.get_users only (no owner permissions)
+--
+-- context keys: a, b, g, user_id, own_admin, own_admin_ps, admin_b, admin_b_ps, plain, plain_ps
 -- ============================================================================
 do $$
 declare
-    __user_id   bigint;
-    __tenant_id integer;
-    __group_id  integer;
+    __a int := pg_temp.new_tenant('a');
+    __b int := pg_temp.new_tenant('b');
 begin
-    insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email)
-    values ('test_own', 'test_own', 'normal', 'own_test_user', 'own_test_user', 'Ownership Test User', 'own_test@test.com')
-    on conflict (username) do update set display_name = 'Ownership Test User'
-    returning user_id into __user_id;
-
-    insert into auth.tenant (created_by, updated_by, title, code, is_removable, is_assignable)
-    values ('test_own', 'test_own', 'Ownership Test Tenant', 'own_test_tenant', true, true)
-    on conflict do nothing;
-    select tenant_id into __tenant_id from auth.tenant where code = 'own_test_tenant';
-
-    insert into auth.user_group (created_by, updated_by, tenant_id, title, code, is_assignable, is_active, is_external, is_system)
-    values ('test_own', 'test_own', __tenant_id, 'Ownership Test Group', 'own_test_group', true, true, false, false)
-    on conflict do nothing;
-    select user_group_id into __group_id from auth.user_group where code = 'own_test_group';
-
-    perform pg_temp.ctx_set('user_id', __user_id);
-    perform pg_temp.ctx_set('tenant_id', __tenant_id);
-    perform pg_temp.ctx_set('group_id', __group_id);
+    perform pg_temp.new_group('g', __a);
+    perform pg_temp.new_user('user_id');
+    perform pg_temp.new_admin('own_admin', __a, unsecure.get_grant_permission_codes('tenant_owner', null, __a));
+    perform pg_temp.new_admin('admin_b', __b, unsecure.get_grant_permission_codes('tenant_owner', null, __b));
+    perform pg_temp.new_admin('plain', __a, array ['tenants.get_users']);
 end $$;

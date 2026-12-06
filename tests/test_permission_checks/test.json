@@ -1,4 +1,4 @@
 {
   "name": "Permission Checks",
-  "description": "Core permission checking (has_permission, has_permissions), user deletion with blacklist, and full permission resolution"
+  "description": "has_permission / has_permissions in tenant A (perm set and group grants, tenant scope, user-1 shortcut), delete_user_info by a tenant-1 admin with blacklist and denials, get_users_groups_and_permissions with denials and the tenant-B leak pinned"
 }

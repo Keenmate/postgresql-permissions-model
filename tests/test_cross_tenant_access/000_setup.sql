@@ -65,11 +65,13 @@ begin
            ('test_ct', 'test_ct', __tenant2, 'ct_perm_set_t2', true, false),
            ('test_ct', 'test_ct', __tenant3, 'ct_perm_set_t3', true, false);
 
-    -- at least one permission in each perm set (get_perm_sets uses an inner join on perm_set_perm)
+    -- one known permission in each perm set (get_perm_sets uses an inner join on perm_set_perm)
     insert into auth.perm_set_perm (created_by, perm_set_id, permission_id)
-    select 'test_ct', ps.perm_set_id, (select permission_id from auth.permission limit 1)
+    select 'test_ct', ps.perm_set_id, p.permission_id
     from auth.perm_set ps
-    where ps.code in ('ct_perm_set_t1', 'ct_perm_set_t2', 'ct_perm_set_t3');
+             cross join auth.permission p
+    where ps.code in ('ct_perm_set_t1', 'ct_perm_set_t2', 'ct_perm_set_t3')
+      and p.full_code = 'users.read_users'::ltree;
 
     -- read_all_* for admin in ALL tenants (the permission is checked against _target_tenant_id)
     insert into auth.permission_assignment (created_by, tenant_id, user_id, permission_id)

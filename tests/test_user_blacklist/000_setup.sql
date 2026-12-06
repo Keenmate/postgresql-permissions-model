@@ -1,24 +1,22 @@
 -- ============================================================================
--- SETUP: test provider and an admin user with the blacklist permissions
+-- SETUP: providers and the callers
+--
+-- context keys:
+--   b           tenant B
+--   aad         provider code fx_aad; other: second provider code fx_other
+--   admin       tenant-1 admin: users.manage_blacklist, users.search_blacklist
+--   admin_b     tenant-B admin with the same permissions in tenant B only
+--   registrar   tenant-1 admin: users.register_user (register_user, ensure_user_info)
+--   nobody      user without any permission
 -- ============================================================================
 do $$
 declare
-    __admin_id bigint;
+    __b int := pg_temp.new_tenant('b');
 begin
-    insert into auth.provider (created_by, updated_by, code, is_active, allows_group_mapping)
-    values ('test_bl', 'test_bl', 'test_bl_aad', true, true)
-    on conflict do nothing;
+    perform pg_temp.new_provider('aad');
+    perform pg_temp.new_provider('other');
 
-    select user_id into __admin_id
-    from unsecure.create_user_info('test_bl', 1, 'test_blacklist', 'bl_admin_user@test.com', 'bl_admin@test.com', 'Blacklist Admin', null);
-
-    insert into auth.permission_assignment (created_by, tenant_id, user_id, permission_id)
-    select 'test_bl', 1, __admin_id, p.permission_id
-    from auth.permission p
-    where p.full_code in ('users.manage_blacklist'::ext.ltree, 'users.search_blacklist'::ext.ltree)
-    on conflict do nothing;
-
-    perform unsecure.clear_permission_cache('test_bl', __admin_id, 1);
-
-    perform pg_temp.ctx_set('admin', __admin_id);
-end $$;
+    perform pg_temp.new_admin('admin', 1, array['users.manage_blacklist', 'users.search_blacklist']);
+    perform pg_temp.new_admin('admin_b', __b, array['users.manage_blacklist', 'users.search_blacklist']);
+    perform pg_temp.new_admin('registrar', 1, array['users.register_user']);
+    perform pg_temp.new_user('nobody');end $$;

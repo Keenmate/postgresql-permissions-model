@@ -39,8 +39,8 @@ select pg_temp.expect_eq((
     , 1::bigint, 'search_tenants returned exactly 1 result for tenant 3');
 
 -- get_perm_sets with _target_tenant_id
-select pg_temp.expect_true('ct_perm_set_t2' in (
-    select __code
+select pg_temp.expect_eq((
+    select string_agg(__code, ',' order by __code)
     from auth.get_perm_sets('test_ct', pg_temp.ctx_bigint('admin'), 'test_ct',
                             _tenant_id := 1, _target_tenant_id := pg_temp.ctx_int('tenant2')))
-    , 'get_perm_sets returned set(s) for tenant 2, includes ct_perm_set_t2');
+    , 'ct_perm_set_t2', 'get_perm_sets for tenant 2 returns exactly ct_perm_set_t2');

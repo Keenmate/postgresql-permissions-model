@@ -1,51 +1,52 @@
 -- ============================================================================
 -- unsecure.copy_perm_set with NULL _new_title (bug regression)
---   copies to a second tenant, the title is derived from the source
+--   copies tenant A's copy_src to tenant B; the title (and code) come from the source.
+--   unsecure has no permission check; _user_id only goes to the journal.
 -- ============================================================================
 do $$
-declare
-    __copied_id int;
 begin
-    insert into auth.tenant (created_by, updated_by, title, code)
-    values ('perm_crud_test', 'perm_crud_test', 'PC Copy Target Tenant', 'pc_copy_target')
-    on conflict do nothing;
-
-    select ps.perm_set_id
-    from unsecure.copy_perm_set('perm_crud_test', 1, 'pc-corr-14', pg_temp.ctx_get('perm_set_code'), 1,
-        (select tenant_id from auth.tenant where code = 'pc_copy_target'), null) ps
-    into __copied_id;
-
-    perform pg_temp.expect_true(__copied_id is not null, 'copy_perm_set with NULL title succeeded');
+    perform pg_temp.ctx_set('copy_null_id'
+        , (select ps.perm_set_id
+           from unsecure.copy_perm_set('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-14', 'copy_src'
+               , pg_temp.ctx_int('a'), pg_temp.ctx_int('b'), null) ps));
 end $$;
 
+select pg_temp.expect_eq(
+    (select format('%s|%s', ps.code, ps.tenant_id = pg_temp.ctx_int('b'))
+     from auth.perm_set ps
+     where ps.perm_set_id = pg_temp.ctx_int('copy_null_id'))
+    , 'copy_src|t', 'copy_perm_set with NULL title copies to tenant B under the source code');
+
 -- ============================================================================
--- unsecure.copy_perm_set with provided _new_title
+-- unsecure.copy_perm_set with provided _new_title (within tenant A)
 -- ============================================================================
 do $$
-declare
-    __copied_id   int;
-    __copied_code text;
 begin
-    select ps.perm_set_id, ps.code
-    from unsecure.copy_perm_set('perm_crud_test', 1, 'pc-corr-15', pg_temp.ctx_get('perm_set_code'), 1, 1, 'PC Copied Perm Set Custom') ps
-    into __copied_id, __copied_code;
-
-    perform pg_temp.ctx_set('copied_custom_perm_set_id', __copied_id);
-    perform pg_temp.assert_not_null(__copied_id, 'copied perm set id');
-    perform pg_temp.expect_eq(__copied_code, 'pc_copied_perm_set_custom', 'copy_perm_set with custom title');
+    perform pg_temp.ctx_set('copy_custom_id'
+        , (select ps.perm_set_id
+           from unsecure.copy_perm_set('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-15', 'copy_src'
+               , pg_temp.ctx_int('a'), pg_temp.ctx_int('a'), 'PC Copied Perm Set Custom') ps));
 end $$;
 
--- ============================================================================
--- copied perm set inherits permissions from source
--- ============================================================================
-do $$
-declare
-    __source_count int;
-    __copy_count   int;
-begin
-    select count(*) into __source_count from auth.perm_set_perm where perm_set_id = pg_temp.ctx_int('perm_set_id');
-    select count(*) into __copy_count from auth.perm_set_perm where perm_set_id = pg_temp.ctx_int('copied_custom_perm_set_id');
+select pg_temp.expect_eq(
+    (select format('%s|%s', ps.code, ps.tenant_id = pg_temp.ctx_int('a'))
+     from auth.perm_set ps
+     where ps.perm_set_id = pg_temp.ctx_int('copy_custom_id'))
+    , 'pc_copied_perm_set_custom|t', 'copy_perm_set with custom title');
 
-    perform pg_temp.assert_true(__copy_count > 0, 'copied perm set has permissions');
-    perform pg_temp.expect_eq(__copy_count, __source_count, 'copied perm set has the same permissions as source');
-end $$;
+-- ============================================================================
+-- copies carry exactly the source's permissions
+-- ============================================================================
+select pg_temp.expect_eq(
+    (select string_agg(p.full_code::text, ',' order by p.full_code)
+     from auth.perm_set_perm psp
+              inner join auth.permission p on p.permission_id = psp.permission_id
+     where psp.perm_set_id = pg_temp.ctx_int('copy_null_id'))
+    , 'fx_ind_perm,fx_ps_perm', 'copy in tenant B has the source permissions');
+
+select pg_temp.expect_eq(
+    (select string_agg(p.full_code::text, ',' order by p.full_code)
+     from auth.perm_set_perm psp
+              inner join auth.permission p on p.permission_id = psp.permission_id
+     where psp.perm_set_id = pg_temp.ctx_int('copy_custom_id'))
+    , 'fx_ind_perm,fx_ps_perm', 'copy with custom title has the source permissions');

@@ -1,4 +1,4 @@
 {
   "name": "Group CRUD",
-  "description": "Group create/update/delete, members, mapping deletion, effective and assigned group permissions"
+  "description": "Group create/update/delete, members, mappings, assign/unassign and effective/assigned group permissions by a tenant admin; callers without the permission and the admin of another tenant are rejected and change nothing"
 }

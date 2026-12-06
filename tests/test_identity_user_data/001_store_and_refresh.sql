@@ -43,12 +43,13 @@ select pg_temp.expect_eq(
     , 'user_data replaced (employee_id gone)');
 
 select pg_temp.expect_eq(
-    (select jsonb_build_object('has_keys', j.data_payload -> 'user_data_keys' @> '["department", "title"]'::jsonb
-                , 'provider_code', j.data_payload ->> 'provider_code')
+    (select jsonb_agg(jsonb_build_object('user_data_keys', (select jsonb_agg(k order by k)
+                                                             from jsonb_array_elements_text(j.data_payload -> 'user_data_keys') k)
+                , 'provider_code', j.data_payload ->> 'provider_code'))
      from public.journal j
      where j.correlation_id = 'iud-3' and j.event_id = 10031)
-    , jsonb_build_object('has_keys', true, 'provider_code', 'iud_prov')
-    , 'journal 10031 with user_data_keys');
+    , '[{"user_data_keys": ["department", "title"], "provider_code": "iud_prov"}]'::jsonb
+    , 'one journal 10031 with exactly the new user_data_keys');
 
 -- ============================================================================
 -- the same _user_data again writes no journal entry
@@ -59,6 +60,14 @@ do $$ begin perform auth.ensure_user_from_provider('iud_test', pg_temp.ctx_bigin
 
 select pg_temp.expect_count('select 1 from public.journal j where j.correlation_id = ''iud-4'' and j.event_id = 10031'
     , 0, 'no identity_updated entry');
+
+select pg_temp.expect_eq(
+    (select uid.user_data
+     from auth.user_identity uid
+     where uid.user_id = pg_temp.ctx_bigint('user1')
+       and uid.provider_code = 'iud_prov')
+    , '{"department": "Support", "title": "Lead"}'::jsonb
+    , 'the same _user_data leaves the stored data as it was');
 
 -- ============================================================================
 -- first login without _user_data leaves it null
@@ -93,3 +102,18 @@ select pg_temp.expect_eq(
      from auth.get_user_identity(pg_temp.ctx_bigint('admin'), 'iud-6r', pg_temp.ctx_bigint('user1'), 'iud_prov') i)
     , '["a", "b"]'::jsonb
     , 'array stored');
+
+-- ============================================================================
+-- get_user_identity: a caller without users.get_user_identity is refused
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.get_user_identity({nobody}, ''iud-7'', {user1}, ''iud_prov'')'
+    , '32001', 'a user without users.get_user_identity cannot read an identity');
+
+select pg_temp.expect_raises('select * from auth.get_user_identity({admin_b}, ''iud-8'', {user1}, ''iud_prov'')'
+    , '32001', 'tenant B''s admin cannot read an identity through tenant 1');
+
+-- backlog B-09: get_user_identity checks users.get_user_identity in _tenant_id and never
+-- looks at the target user, so tenant B's admin reads the identity (groups, roles,
+-- user_data) of a user outside B. It should be refused (32001) or return no row.
+select pg_temp.expect_count('select 1 from auth.get_user_identity({admin_b}, ''iud-9'', {user1}, ''iud_prov'', _tenant_id := {b})'
+    , 1, 'tenant B''s admin still reads a user outside B with _tenant_id := B (B-xx)');

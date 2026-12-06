@@ -1,4 +1,4 @@
 {
   "name": "Service user info",
-  "description": "Regression: auth.create_service_user_info stores email and display_name in the right columns (wrapper passed them positionally, swapping them)"
+  "description": "auth.create_service_user_info: email and display_name land in the right columns (regression: the wrapper passed them positionally), a service user in the reserved id range, users.create_service_user required"
 }

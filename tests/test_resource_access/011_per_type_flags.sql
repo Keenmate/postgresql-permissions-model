@@ -27,8 +27,10 @@ select pg_temp.expect_eq(
        and user_id = pg_temp.ctx_bigint('user_2') and is_deny = false)
     , 2, 'Grant with valid flags created 2 rows');
 
-select auth.revoke_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-3', 'document', '{"id": 600}'::jsonb
-    , _target_user_id := pg_temp.ctx_bigint('user_2'));
+select pg_temp.expect_eq(
+    auth.revoke_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-3', 'document', '{"id": 600}'::jsonb
+        , _target_user_id := pg_temp.ctx_bigint('user_2'))
+    , 2, 'revoke removed both flags of document 600');
 
 -- ============================================================================
 -- Mixed valid + invalid flags - entire grant fails, no partial rows
@@ -49,8 +51,7 @@ select pg_temp.expect_eq(
 do $$
 begin
     insert into const.resource_type (code, source, path, key_schema)
-    values ('ptf_untyped', 'test', 'ptf_untyped'::ext.ltree, '{"id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('ptf_untyped', 'test', 'ptf_untyped'::ext.ltree, '{"id": "bigint"}'::jsonb);
 
     perform unsecure.ensure_resource_access_partition('ptf_untyped');
 end $$;
@@ -63,8 +64,10 @@ select pg_temp.expect_eq(
      where resource_type = 'ptf_untyped' and resource_id = '{"id": 800}'::jsonb and user_id = pg_temp.ctx_bigint('user_2'))
     , 3, 'Untyped resource accepted all 3 flags');
 
-select auth.revoke_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-5', 'ptf_untyped', '{"id": 800}'::jsonb
-    , _target_user_id := pg_temp.ctx_bigint('user_2'));
+select pg_temp.expect_eq(
+    auth.revoke_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-5', 'ptf_untyped', '{"id": 800}'::jsonb
+        , _target_user_id := pg_temp.ctx_bigint('user_2'))
+    , 3, 'revoke removed all 3 untyped flags');
 
 -- ============================================================================
 -- get_resource_types returns access_flags
@@ -113,13 +116,11 @@ select pg_temp.expect_raises(
 
 -- ============================================================================
 -- Matrix respects per-type flags for system user (4 + 4 + 3 = 11)
+--   user 1 on purpose: this case tests the user-1 shortcut
 -- ============================================================================
 select pg_temp.expect_eq(
     (select count(*) from auth.get_resource_access_matrix(1, 'test-ptf-10', 'project', '{"project_id": 9999}'::jsonb))
-    , (select count(*)
-       from const.resource_type rt
-                inner join const.resource_type_flag rtf on rtf.resource_type_code = rt.code
-       where rt.path <@ 'project'::ext.ltree and rt.is_active = true)
+    , 11::bigint
     , 'System user matrix has per-type flag count entries');
 
 -- ============================================================================
@@ -133,8 +134,10 @@ select pg_temp.expect_true(
         , '{"project_id": 9000, "invoice_id": 1}'::jsonb, 'approve', 1, false)
     , 'Grant with child-specific flag (approve on invoices) works');
 
-select auth.revoke_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-11', 'project.invoices'
-    , '{"project_id": 9000, "invoice_id": 1}'::jsonb, _target_user_id := pg_temp.ctx_bigint('user_3'));
+select pg_temp.expect_eq(
+    auth.revoke_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-ptf-11', 'project.invoices'
+        , '{"project_id": 9000, "invoice_id": 1}'::jsonb, _target_user_id := pg_temp.ctx_bigint('user_3'))
+    , 1, 'revoke removed the approve flag');
 
 -- ============================================================================
 -- ensure_access_flags creates new global flags
@@ -159,10 +162,10 @@ select pg_temp.expect_eq((select count(*) from const.resource_access_flag where 
     , 2, 'Idempotent - no duplicates created');
 
 -- ============================================================================
--- get_access_flags lists all flags (6 core + 2 test = at least 8)
+-- get_access_flags lists all flags (6 core + 2 test = 8)
 -- ============================================================================
-select pg_temp.expect_true((select count(*) from auth.get_access_flags()) >= 8
-    , 'get_access_flags returned >= 8 flags');
+select pg_temp.expect_eq((select string_agg(__code, ',' order by __code) from auth.get_access_flags())
+    , 'approve,delete,export,ptf_comment,ptf_subscribe,read,share,write', 'get_access_flags returned the 6 core + 2 test flags');
 
 select pg_temp.expect_eq((select count(*) from auth.get_access_flags(_source := 'test'))
     , 2, 'get_access_flags filtered by source returned 2');
@@ -195,8 +198,7 @@ select from auth.ensure_resource_type_flags('test', pg_temp.ctx_bigint('user_1')
 do $$
 begin
     insert into const.resource_type (code, source, path, key_schema)
-    values ('ptf_clearable', 'test', 'ptf_clearable'::ext.ltree, '{"id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('ptf_clearable', 'test', 'ptf_clearable'::ext.ltree, '{"id": "bigint"}'::jsonb);
 
     perform unsecure.ensure_resource_access_partition('ptf_clearable');
 end $$;

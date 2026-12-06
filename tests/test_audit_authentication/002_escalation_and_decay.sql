@@ -31,10 +31,10 @@ begin
     __locks := __locks || pg_temp.audit02_fail5();
 
     -- configured steps are honoured
-    perform auth.update_sys_param(1, 'login_lockout', 'lockout_durations_minutes', '5, 10');
+    perform auth.update_sys_param(pg_temp.ctx_bigint('param_admin'), 'login_lockout', 'lockout_durations_minutes', '5, 10');
     update auth.user_login_state set locked_until = now() - interval '1 second', lockout_count = 0 where user_id = __alice_id;
     __locks := __locks || pg_temp.audit02_fail5();
-    perform auth.update_sys_param(1, 'login_lockout', 'lockout_durations_minutes', '15,60,240,960,1440');
+    perform auth.update_sys_param(pg_temp.ctx_bigint('param_admin'), 'login_lockout', 'lockout_durations_minutes', '15,60,240,960,1440');
 
     perform pg_temp.ctx_set('t4_locks', array_to_string(__locks, ', ', 'none'));
 end $$;

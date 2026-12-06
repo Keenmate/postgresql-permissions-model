@@ -1,5 +1,9 @@
 -- ============================================================================
 -- SETUP: test users, groups, a second tenant, resource types and roles
+--   admin (test user 1 with system_admin, not user 1) is the acting user
+--
+-- context keys: admin, user_2, user_3, group_1, group_2, tenant_2, role_1 (001),
+--               assign_user, assign_group, revoked (002), share_before (005)
 -- ============================================================================
 do $$
 declare
@@ -43,22 +47,18 @@ begin
     values ('test', 'test', 'RR Test Tenant 2', 'rr_test_tenant_2')
     returning tenant_id into __tenant_id_2;
 
-    -- resource types (reuse existing if present)
+    -- resource types
     insert into const.resource_type (code, source, path, key_schema)
-    values ('asset', 'test_roles', 'asset'::ext.ltree, '{"id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('asset', 'test_roles', 'asset'::ext.ltree, '{"id": "bigint"}'::jsonb);
 
     insert into const.resource_type (code, source, path, key_schema)
-    values ('asset.file', 'test_roles', 'asset.file'::ext.ltree, '{"id": "bigint", "file_id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('asset.file', 'test_roles', 'asset.file'::ext.ltree, '{"id": "bigint", "file_id": "bigint"}'::jsonb);
 
     insert into const.resource_type_flag (resource_type_code, access_flag_code) values
-        ('asset', 'read'), ('asset', 'write'), ('asset', 'delete'), ('asset', 'export'), ('asset', 'share')
-    on conflict do nothing;
+        ('asset', 'read'), ('asset', 'write'), ('asset', 'delete'), ('asset', 'export'), ('asset', 'share');
 
     insert into const.resource_type_flag (resource_type_code, access_flag_code) values
-        ('asset.file', 'read'), ('asset.file', 'write'), ('asset.file', 'delete'), ('asset.file', 'export')
-    on conflict do nothing;
+        ('asset.file', 'read'), ('asset.file', 'write'), ('asset.file', 'delete'), ('asset.file', 'export');
 
     perform unsecure.ensure_resource_access_partition('asset');
 

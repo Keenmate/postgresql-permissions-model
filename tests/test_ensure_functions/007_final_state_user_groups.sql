@@ -2,7 +2,7 @@
 -- _is_final_state=true with null source raises error
 -- ============================================================================
 -- the original block matched the message '_source is required ...' (a plain raise exception, P0001)
-select pg_temp.expect_raises('select * from auth.ensure_user_groups(''test_ef'', 1, ''test_ensure_functions''
+select pg_temp.expect_raises('select * from auth.ensure_user_groups(''test_ef'', {ensurer}, ''test_ensure_functions''
         , ''[{"title": "Dummy Group"}]''::jsonb, 1, null, true)'
     , 'P0001', 'Correctly raised error for null source');
 
@@ -14,13 +14,13 @@ declare
     __before int;
 begin
     -- 2 groups with source 'fs_grp_test'
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Group Alpha"}, {"title": "FS Group Beta"}]'::jsonb, 1, 'fs_grp_test');
 
     select count(*) into __before from auth.user_group where source = 'fs_grp_test' and tenant_id = 1;
 
     -- only 1 group, _is_final_state defaults to false
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Group Alpha"}]'::jsonb, 1, 'fs_grp_test');
 
     perform pg_temp.expect_eq(
@@ -35,7 +35,7 @@ end $$;
 -- only Alpha, final_state=true => Beta is removed
 do $$
 begin
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Group Alpha"}]'::jsonb, 1, 'fs_grp_test', true);
 end $$;
 
@@ -52,11 +52,11 @@ select pg_temp.expect_eq(
 -- ============================================================================
 do $$
 begin
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "Other Source Group"}]'::jsonb, 1, 'other_grp_source');
 
     -- final state for the 'fs_grp_test' source
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Group Alpha"}]'::jsonb, 1, 'fs_grp_test', true);
 end $$;
 
@@ -70,7 +70,7 @@ do $$
 declare
     __group_id int;
 begin
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Doomed Group", "is_external": true}]'::jsonb, 1, 'fs_grp_test');
 
     select user_group_id into __group_id
@@ -78,9 +78,9 @@ begin
 
     -- a mapping and a permission assignment for the doomed group
     insert into auth.user_group_mapping (created_by, user_group_id, provider_code, mapped_object_id, mapped_object_name)
-    values ('test_ef', __group_id, 'test_ef_prov', 'doom-guid-001', 'Doom AAD Group');
+    values ('test_ef', __group_id, 'fx_prov', 'doom-guid-001', 'Doom AAD Group');
 
-    perform auth.ensure_permissions('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_permissions('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Test Root", "is_assignable": false}, {"title": "FS Child A", "parent_code": "fs_test_root"}]'::jsonb, 'fs_test');
 
     insert into auth.permission_assignment (created_by, user_group_id, permission_id, tenant_id)
@@ -88,7 +88,7 @@ begin
     from auth.permission p where p.full_code = 'fs_test_root.fs_child_a'::ltree;
 
     -- the doomed group removed via final_state
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "FS Group Alpha"}]'::jsonb, 1, 'fs_grp_test', true);
 
     perform pg_temp.expect_eq(

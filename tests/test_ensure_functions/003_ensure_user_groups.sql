@@ -1,4 +1,18 @@
 -- ============================================================================
+-- permissions: groups.create_group in _tenant_id
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.ensure_user_groups(''test_ef'', {nobody}, ''test_ensure_functions''
+        , ''[{"title": "Denied Group"}]''::jsonb)'
+    , '32001', 'a user without permission cannot ensure groups');
+
+select pg_temp.expect_raises('select * from auth.ensure_user_groups(''test_ef'', {admin_b}, ''test_ensure_functions''
+        , ''[{"title": "Denied Group"}]''::jsonb)'
+    , '32001', 'tenant-B admin cannot ensure groups in tenant 1');
+
+select pg_temp.expect_count('select from auth.user_group where code = ''denied_group'''
+    , 0, 'no group created by the denied calls');
+
+-- ============================================================================
 -- Create new user groups
 -- ============================================================================
 do $$
@@ -6,7 +20,7 @@ declare
     __returned int;
 begin
     select count(*) into __returned
-    from auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    from auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "Test Editors"}, {"title": "Test Viewers"}]'::jsonb);
 
     perform pg_temp.expect_eq(
@@ -26,7 +40,7 @@ declare
     __returned int;
 begin
     select count(*) into __returned
-    from auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    from auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "Test Editors"}, {"title": "Test Viewers"}]'::jsonb);
 
     perform pg_temp.expect_eq(
@@ -37,11 +51,28 @@ begin
 end $$;
 
 -- ============================================================================
+-- idempotent re-call keeps the existing rows (ids and flags)
+-- ============================================================================
+do $$
+begin
+    perform pg_temp.ctx_set('group_ids', (select string_agg(user_group_id::text, ',' order by code)
+                                          from auth.user_group where code in ('test_editors', 'test_viewers') and tenant_id = 1));
+end $$;
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object('ids', string_agg(r.__user_group_id::text, ',' order by r.__code)
+                             , 'external', bool_or(r.__is_external))
+     from auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
+        , '[{"title": "Test Editors", "is_external": true}, {"title": "Test Viewers", "is_external": true}]'::jsonb) r)
+    , jsonb_build_object('ids', pg_temp.ctx_get('group_ids'), 'external', false)
+    , 'idempotent - same ids, existing groups stay internal');
+
+-- ============================================================================
 -- Groups with various flags (is_external, is_active, is_assignable)
 -- ============================================================================
 do $$
 begin
-    perform auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    perform auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "Test External Group", "is_external": true, "is_assignable": false}]'::jsonb);
 end $$;
 
@@ -60,7 +91,7 @@ declare
     __returned int;
 begin
     select count(*) into __returned
-    from auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+    from auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "Test Editors"}, {"title": "Test Managers"}]'::jsonb);
 
     perform pg_temp.expect_eq(
@@ -83,6 +114,6 @@ select pg_temp.expect_eq(
 -- Editors and Viewers already exist, Analysts is new
 select pg_temp.expect_eq(
     (select count(*)
-     from auth.ensure_user_groups('test_ef', 1, 'test_ensure_functions'
+     from auth.ensure_user_groups('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"title": "Test Editors"}, {"title": "Test Viewers"}, {"title": "Test Analysts"}]'::jsonb))
     , 3::bigint, 'Returns all 3 requested groups');

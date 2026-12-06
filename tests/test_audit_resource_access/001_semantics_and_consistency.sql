@@ -88,26 +88,37 @@ select pg_temp.expect_eq(jsonb_build_object(
                              'docs', exists(select from m where m.__resource_type = 'd14_proj.doc' and m.__access_flag = 'read'))
     , '{"project": true, "docs": false}'::jsonb, 'matrix: project 6 readable, its docs not');
 
--- U's readable docs, as one string
-create or replace function pg_temp.d14_accessible_docs() returns text
+-- U's readable docs, as a jsonb array of resource ids
+create or replace function pg_temp.d14_accessible_docs() returns jsonb
     language sql
 as
 $$
-select coalesce(string_agg(r.__resource_id::text, ' ' order by r.__resource_id::text), '')
+select coalesce(jsonb_agg(r.__resource_id order by r.__resource_id::text), '[]')
 from auth.get_user_accessible_resources(pg_temp.ctx_bigint('u'), 'c', pg_temp.ctx_bigint('u'), 'd14_proj.doc', 'read', pg_temp.ctx_int('t')) r;
 $$;
 
-select pg_temp.expect_eq(jsonb_build_object('doc 5', __ids like '%"doc": 5%', 'doc 2', __ids like '%"doc": 2%')
+select pg_temp.expect_eq(jsonb_build_object('doc 5', __ids @> '[{"proj": 1, "doc": 5}]', 'doc 2', __ids @> '[{"proj": 4, "doc": 2}]')
     , '{"doc 5": false, "doc 2": false}'::jsonb, 'accessible list leaves out docs denied at the project level')
 from pg_temp.d14_accessible_docs() __ids;
 
-select pg_temp.expect_eq(jsonb_build_object('proj 2', __ids like '%"proj": 2}%', 'proj 5', __ids like '%"proj": 5}%')
-    , '{"proj 2": true, "proj 5": true}'::jsonb, 'accessible list contains the partial key and the project grant')
-from pg_temp.d14_accessible_docs() __ids;
+-- proj 2: partial key on the doc type; proj 3: group grant on the project (the
+-- doc 1 deny is for one doc); proj 5: user grant on the project. proj 6 is gone
+-- (G1 denies its docs), proj 1 / proj 4 docs are denied at the project level.
+select pg_temp.expect_eq(pg_temp.d14_accessible_docs()
+    , '[{"proj": 2}, {"proj": 3}, {"proj": 5}]'::jsonb
+    , 'accessible list is exactly the partial key and the project grants (2, 3, 5)');
 
 -- ============================================================================
 -- Groups can be denied through the API
 -- ============================================================================
-select * from auth.deny_resource_access('t', 1, 'c', 'd14_proj', '{"proj":5}', null, array['read'], pg_temp.ctx_int('t'), null, pg_temp.ctx_int('g2'));
+-- a caller without resources.deny_access is refused (U holds no permission)
+select pg_temp.expect_raises('select * from auth.deny_resource_access(''t'', {u}, ''c'', ''d14_proj'', ''{"proj":5}'', null, array[''read''], {t}, null, {g2})'
+    , '32001', 'a user without resources.deny_access cannot deny');
+
+-- tenant B's admin (resources.deny_access in B only) cannot deny in tenant T
+select pg_temp.expect_raises('select * from auth.deny_resource_access(''t'', {admin_b}, ''c'', ''d14_proj'', ''{"proj":5}'', null, array[''read''], {t}, null, {g2})'
+    , '32001', 'tenant B''s admin cannot deny in tenant T');
+
+select * from auth.deny_resource_access('t', pg_temp.ctx_bigint('admin'), 'c', 'd14_proj', '{"proj":5}', null, array['read'], pg_temp.ctx_int('t'), null, pg_temp.ctx_int('g2'));
 
 select pg_temp.expect_false(pg_temp.d14_has('d14_proj.doc', '{"proj":5,"doc":3}', null), 'group deny on project 5 beats the user grant');

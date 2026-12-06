@@ -51,28 +51,28 @@ select * from auth.update_rule('ru', pg_temp.ctx_bigint('full'), 'ru', pg_temp.c
 select pg_temp.expect_eq((select rule -> 'conditions' -> 0 ->> 'op' from auth.rule where rule_id = pg_temp.ctx_int('rule_global'))
     , 'is_one_of', 'full_admin edits the global rule');
 
--- the journal keeps the old and the new rule
+-- the journal keeps the old and the new rule (the edit in 003, correlation ru-edit-staff)
 select pg_temp.expect_eq(
-    (select j.data_payload -> 'old_rule' -> 'conditions' -> 0 -> 'values' ->> 0
+    (select j.data_payload -> 'old_rule'
      from public.journal j
-     where j.event_id = 23002 and j.keys ->> 'rule' = pg_temp.ctx_get('rule_staff')
-     order by j.journal_id desc
-     limit 1)
-    , 'fgh.com', 'old rule');
+     where j.event_id = 23002 and j.correlation_id = 'ru-edit-staff' and j.keys ->> 'rule' = pg_temp.ctx_get('rule_staff'))
+    , '{"mode": "conditional", "conditions": [{"field": "email_domain", "op": "is", "values": ["fgh.com"]}]}'::jsonb
+    , 'old rule');
 select pg_temp.expect_eq(
-    (select j.data_payload -> 'new_rule' -> 'conditions' -> 0 -> 'values' ->> 0
+    (select j.data_payload -> 'new_rule'
      from public.journal j
-     where j.event_id = 23002 and j.keys ->> 'rule' = pg_temp.ctx_get('rule_staff')
-     order by j.journal_id desc
-     limit 1)
-    , 'fgh.cz', 'new rule');
+     where j.event_id = 23002 and j.correlation_id = 'ru-edit-staff' and j.keys ->> 'rule' = pg_temp.ctx_get('rule_staff'))
+    , '{"mode": "conditional", "conditions": [{"field": "email_domain", "op": "is", "values": ["fgh.cz"]}]}'::jsonb
+    , 'new rule');
 
--- get_rules lists the tenant's rules and the global ones
+-- get_rules lists the tenant's rules and the global ones, with their mapping counts
 select pg_temp.expect_eq(
     (select string_agg(r.__code || ':' || r.__is_global::text || ':' || r.__mapping_count::text, ',' order by r.__code)
      from auth.get_rules(pg_temp.ctx_bigint('fgh_admin'), 'ru', pg_temp.ctx_int('fgh')) r
      where r.__code in ('fgh_staff', 'cde_staff', 'platform_staff'))
-    , 'fgh_staff:false:1,platform_staff:true:0', 'FGH sees its rule and the global one, not CDE''s');
+    , 'fgh_staff:false:' || (select count(*) from auth.user_group_mapping where rule_id = pg_temp.ctx_int('rule_staff'))
+          || ',platform_staff:true:' || (select count(*) from auth.user_group_mapping where rule_id = pg_temp.ctx_int('rule_global'))
+    , 'FGH sees its rule and the global one, not CDE''s');
 
 select pg_temp.expect_raises('select * from auth.get_rules({bob}, ''ru'', {fgh})', '32001', 'get_rules needs rules.read_rules');
 

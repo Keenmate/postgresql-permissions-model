@@ -85,3 +85,11 @@ select pg_temp.expect_eq(
      where resource_type = 'document' and resource_id = '{"id": 400}'::jsonb
        and user_id = pg_temp.ctx_bigint('user_2') and access_flag = 'read')
     , 1, 'Only 1 row after double grant');
+
+-- ============================================================================
+-- A caller without resources.grant_access is refused (user_2 holds no permission)
+-- ============================================================================
+select pg_temp.expect_raises(
+    'select auth.assign_resource_access(''test'', {user_2}, ''test-corr-8'', ''document'', ''{"id": 450}''::jsonb
+        , _target_user_id := {user_3}, _access_flags := array [''read''])'
+    , '32001', 'a user without resources.grant_access cannot grant');

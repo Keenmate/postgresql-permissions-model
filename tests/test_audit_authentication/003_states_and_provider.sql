@@ -21,20 +21,42 @@ begin
     select * from auth.create_user_login_attempt('audit02', __auth_svc_id, 'audit02-t6', 'email'
         , 'nobody.audit02@test.com', null, null) into __unknown;
 
-    perform pg_temp.expect_eq(
-        jsonb_build_object(
-            'admin_lock', jsonb_build_object('event_id', __locked.__event_id, 'locked_until', __locked.__locked_until)
-            , 'disabled', jsonb_build_object('event_id', __disabled.__event_id, 'outcome', __disabled.__outcome_code)
-            , 'unknown_step1_rows', (select count(*) from auth.get_user_by_email_for_authentication(__auth_svc_id
-                                         , 'audit02-t6', 'nobody.audit02@test.com'))
-            , 'unknown', jsonb_build_object('event_id', __unknown.__event_id
-                , 'event_persisted', exists(select from auth.user_event where user_event_id = __unknown.__user_event_id
-                                              and target_user_id is null and event_data ->> 'reason' = 'user_not_found')))
-        , '{"admin_lock": {"event_id": 33004, "locked_until": null},
-            "disabled": {"event_id": 33003, "outcome": "err_user_not_active"},
-            "unknown_step1_rows": 0, "unknown": {"event_id": 33001, "event_persisted": true}}'::jsonb
-        , 'admin lock 33004, disabled 33003, unknown email 33001 with event');
+    perform pg_temp.ctx_set('t6', jsonb_build_object(
+        'admin_lock', jsonb_build_object('event_id', __locked.__event_id, 'locked_until', __locked.__locked_until
+                                         , 'user_event_id', __locked.__user_event_id)
+        , 'disabled', jsonb_build_object('event_id', __disabled.__event_id, 'outcome', __disabled.__outcome_code
+                                         , 'user_event_id', __disabled.__user_event_id)
+        , 'unknown', jsonb_build_object('event_id', __unknown.__event_id, 'user_event_id', __unknown.__user_event_id)));
 end $$;
+
+select pg_temp.expect_eq((pg_temp.ctx_jsonb('t6') -> 'admin_lock') - 'user_event_id'
+    , '{"event_id": 33004, "locked_until": null}'::jsonb, 'admin lock: 33004, no temporary lock');
+
+select pg_temp.expect_eq(
+    (select e.target_user_id || ':' || e.event_type_code || ':' || (e.event_data ->> 'reason')
+     from auth.user_event e
+     where e.user_event_id = (pg_temp.ctx_jsonb('t6') -> 'admin_lock' ->> 'user_event_id')::bigint)
+    , pg_temp.ctx_get('alice') || ':user_login_failed:user_locked', 'admin lock: failure event persisted');
+
+select pg_temp.expect_eq((pg_temp.ctx_jsonb('t6') -> 'disabled') - 'user_event_id'
+    , '{"event_id": 33003, "outcome": "err_user_not_active"}'::jsonb, 'disabled user: 33003');
+
+select pg_temp.expect_eq(
+    (select e.target_user_id || ':' || e.event_type_code || ':' || (e.event_data ->> 'reason')
+     from auth.user_event e
+     where e.user_event_id = (pg_temp.ctx_jsonb('t6') -> 'disabled' ->> 'user_event_id')::bigint)
+    , pg_temp.ctx_get('alice') || ':user_login_failed:user_disabled', 'disabled user: failure event persisted');
+
+select pg_temp.expect_count('select from auth.get_user_by_email_for_authentication({auth_svc}, ''audit02-t6'', ''nobody.audit02@test.com'')'
+    , 0, 'unknown email: step 1 returns no row');
+
+select pg_temp.expect_eq((pg_temp.ctx_jsonb('t6') -> 'unknown' ->> 'event_id')::int, 33001, 'unknown email: 33001');
+
+select pg_temp.expect_eq(
+    (select coalesce(e.target_user_id::text, 'no target') || ':' || e.event_type_code || ':' || (e.event_data ->> 'reason')
+     from auth.user_event e
+     where e.user_event_id = (pg_temp.ctx_jsonb('t6') -> 'unknown' ->> 'user_event_id')::bigint)
+    , 'no target:user_login_failed:user_not_found', 'unknown email: failure event persisted');
 
 -- ============================================================================
 -- Provider login returns outcomes; locked users (admin or temporary) can no

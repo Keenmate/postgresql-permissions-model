@@ -34,6 +34,7 @@ select pg_temp.expect_true(
 
 -- ============================================================================
 -- System user (id=1) bypasses all checks (no grants on document 999)
+--   user 1 on purpose: this case tests the user-1 shortcut
 -- ============================================================================
 select pg_temp.expect_true(
     auth.has_resource_access(1, 'test-corr-hra-5', 'document', '{"id": 999}'::jsonb, 'read', 1, false)

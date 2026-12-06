@@ -19,12 +19,9 @@ select pg_temp.expect_eq((select title from auth.api_key where api_key_id = pg_t
 select pg_temp.expect_false(
     (select secret_hash = auth.generate_api_secret_hash('a02-new-secret') from auth.api_key where api_key_id = pg_temp.ctx_int('key_a_id'))
     , 'A''s API key secret is unchanged');
-select pg_temp.expect_count(
-    'select from auth.permission_assignment
-     where user_id = (select ui.user_id
-                      from auth.api_key ak
-                               inner join auth.user_info ui on ui.code = auth.generate_api_key_username(ak.api_key)
-                      where ak.api_key_id = {key_a_id})'
+select pg_temp.expect_count('select from auth.user_info where user_id = {key_a_user_id} and user_type_code = ''api'''
+    , 1, 'A''s API key has its technical user');
+select pg_temp.expect_count('select from auth.permission_assignment where user_id = {key_a_user_id}'
     , 0, 'A''s API key user has no permission assignment');
 
 -- ============================================================================

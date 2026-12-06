@@ -6,7 +6,8 @@ declare
     __r jsonb;
 begin
     select to_jsonb(m)
-    from public.create_event_message('test_ecm', 1, 'test-corr', 90001, 'Order "{order_number}" was created by {actor}') m
+    from public.create_event_message('test_ecm', pg_temp.ctx_bigint('ecm_admin'), 'test-corr', 90001
+        , 'Order "{order_number}" was created by {actor}') m
     into __r;
 
     perform pg_temp.ctx_set('message', __r);
@@ -23,5 +24,17 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- Create event message for non-existent event raises error
 -- ============================================================================
-select pg_temp.expect_raises('select public.create_event_message(''test_ecm'', 1, ''test-corr'', 99999, ''This should fail'')'
+select pg_temp.expect_raises('select public.create_event_message(''test_ecm'', {ecm_admin}, ''test-corr'', 99999, ''This should fail'')'
     , '31011', 'Correctly threw error for non-existent event code');
+
+-- ============================================================================
+-- Denials
+-- ============================================================================
+select pg_temp.expect_raises('select public.create_event_message(''test_ecm'', {ecm_nobody}, ''test-corr'', 90002, ''Denied'')'
+    , '32001', 'a user without permissions cannot create an event message');
+
+select pg_temp.expect_raises('select public.create_event_message(''test_ecm'', {ecm_admin_b}, ''test-corr'', 90002, ''Denied'')'
+    , '32001', 'tenant-b admin cannot create an event message');
+
+select pg_temp.expect_eq((select count(*) from const.event_message where event_id = 90002), 0::bigint
+    , 'the refused message was not created');

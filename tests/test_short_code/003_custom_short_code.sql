@@ -1,5 +1,5 @@
 -- ============================================================================
--- Custom _short_code is used instead of auto-computed
+-- Custom _short_code is used instead of auto-computed (2nd child of the root)
 -- ============================================================================
 select pg_temp.expect_eq(
     (select short_code
@@ -7,7 +7,7 @@ select pg_temp.expect_eq(
     , 'CUSTOM_01', 'Custom short_code is used');
 
 -- ============================================================================
--- create_permission_as_system passes through _short_code
+-- create_permission_as_system passes through _short_code (3rd child)
 -- ============================================================================
 select pg_temp.expect_eq(
     (select short_code
@@ -15,9 +15,10 @@ select pg_temp.expect_eq(
     , 'SYS_X7F9', 'System custom short_code is used');
 
 -- ============================================================================
--- create_permission_as_system without _short_code auto-computes
+-- create_permission_as_system without _short_code auto-computes (4th child:
+-- custom-coded siblings still count)
 -- ============================================================================
-select pg_temp.expect_true(
-    (select short_code ~ '^[0-9]{2}\.[0-9]{2}$'
+select pg_temp.expect_eq(
+    (select short_code
      from unsecure.create_permission_as_system('System Auto Code', 'short_code_test_root', true))
-    , 'System permission without _short_code gets auto-computed NN.NN');
+    , pg_temp.ctx_get('root_short_code') || '.04', 'System permission without _short_code gets <parent>.04');

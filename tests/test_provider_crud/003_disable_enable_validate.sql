@@ -1,10 +1,22 @@
 -- ============================================================================
+-- denial: disable/enable need providers.update_provider in tenant 1
+-- ============================================================================
+select pg_temp.expect_raises('select auth.disable_provider(''prov_test'', {prov_none}, ''prov-test-dis-deny'', ''prov_test_1'')'
+    , '32001', 'caller without providers.update_provider cannot disable a provider');
+
+select pg_temp.expect_raises('select auth.disable_provider(''prov_test'', {admin_b}, ''prov-test-dis-deny-b'', ''prov_test_1'', {b})'
+    , '32001', 'tenant-b admin cannot disable a provider');
+
+select pg_temp.expect_true((select p.is_active from auth.provider p where p.provider_id = pg_temp.ctx_int('prov1'))
+    , 'provider still active after the denied disables');
+
+-- ============================================================================
 -- disable_provider sets is_active=false, returns provider_id, journals 16005
 -- ============================================================================
 do $$
 begin
     perform pg_temp.ctx_set('dis_ret', (select p.__provider_id
-                                        from auth.disable_provider('prov_test', 1, 'prov-test-dis', 'prov_test_1') p));
+                                        from auth.disable_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-dis', 'prov_test_1') p));
 end $$;
 
 select pg_temp.expect_eq(
@@ -28,10 +40,13 @@ select pg_temp.expect_raises('select auth.validate_provider_is_active(''prov_tes
 -- ============================================================================
 -- enable_provider sets is_active=true, returns provider_id, journals 16004
 -- ============================================================================
+select pg_temp.expect_raises('select auth.enable_provider(''prov_test'', {prov_none}, ''prov-test-ena-deny'', ''prov_test_1'')'
+    , '32001', 'caller without providers.update_provider cannot enable a provider');
+
 do $$
 begin
     perform pg_temp.ctx_set('ena_ret', (select p.__provider_id
-                                        from auth.enable_provider('prov_test', 1, 'prov-test-ena', 'prov_test_1') p));
+                                        from auth.enable_provider('prov_test', pg_temp.ctx_bigint('prov_admin'), 'prov-test-ena', 'prov_test_1') p));
 end $$;
 
 select pg_temp.expect_eq(

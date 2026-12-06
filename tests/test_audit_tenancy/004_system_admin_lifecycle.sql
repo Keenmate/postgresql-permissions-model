@@ -1,23 +1,51 @@
 -- ============================================================================
 -- A tenant-1 admin (not user 1) still runs the full lifecycle:
--- restore B, delete + purge C, create a tenant
+-- restore B, delete + purge C, create a tenant D, change B's is_removable and code
 -- ============================================================================
-do $$
-declare
-    __sysadmin bigint := pg_temp.ctx_bigint('sysadmin');
-    __c_uuid   uuid   := pg_temp.ctx_get('c_uuid')::uuid;
-    __d_id     int;
-begin
-    perform auth.restore_tenant('audit05', __sysadmin, 'audit05-t4', pg_temp.ctx_get('b_uuid')::uuid, 1);
-    perform auth.delete_tenant('audit05', __sysadmin, 'audit05-t4', __c_uuid, 1);
-    perform auth.purge_tenant('audit05', __sysadmin, 'audit05-t4', __c_uuid, 1);
-    select t.__tenant_id from auth.create_tenant('audit05', __sysadmin, 'audit05-t4', 'Audit05 Tenant D', 'audit05_d') t
-    into __d_id;
+select pg_temp.expect_ok('select auth.restore_tenant(''audit05'', {sysadmin}, ''audit05-t4'', ''{b_uuid}'', 1)'
+    , 'sysadmin restores B');
 
-    perform pg_temp.expect_eq(jsonb_build_object(
-            'b_live', (select deleted_at is null from auth.tenant where tenant_id = pg_temp.ctx_int('b_id')),
-            'c_exists', exists(select from auth.tenant where tenant_id = pg_temp.ctx_int('c_id')),
-            'd_created', __d_id is not null)
-        , '{"b_live": true, "c_exists": false, "d_created": true}'::jsonb
-        , 'restore B, delete+purge C, create D');
+select pg_temp.expect_eq((select deleted_at from auth.tenant where tenant_id = pg_temp.ctx_int('b_id'))
+    , null::timestamptz, 'B is live again');
+
+select pg_temp.expect_ok('select auth.delete_tenant(''audit05'', {sysadmin}, ''audit05-t4'', ''{c_uuid}'', 1)'
+    , 'sysadmin soft-deletes C');
+
+select pg_temp.expect_ok('select auth.purge_tenant(''audit05'', {sysadmin}, ''audit05-t4'', ''{c_uuid}'', 1)'
+    , 'sysadmin purges C');
+
+select pg_temp.expect_count('select 1 from auth.tenant where tenant_id = {c_id}'
+    , 0, 'C no longer exists');
+
+do $$
+begin
+    perform pg_temp.ctx_set('d_id', (select t.__tenant_id
+        from auth.create_tenant('audit05', pg_temp.ctx_bigint('sysadmin'), 'audit05-t4', 'Audit05 Tenant D', 'audit05_d') t));
 end $$;
+
+select pg_temp.expect_eq(
+    (select format('%s, %s', title, code) from auth.tenant where tenant_id = pg_temp.ctx_int('d_id'))
+    , 'Audit05 Tenant D, audit05_d', 'sysadmin created tenant D');
+
+-- ============================================================================
+-- is_removable and code of B need tenants.update_tenant in tenant 1; the function
+-- also checks the permission in B itself first (_tenant_id), so sysadmin
+-- (full_admin in tenant 1 only) is refused
+-- backlog B-16: a tenant-1 admin should change another tenant's is_removable/code
+-- without holding tenants.update_tenant in that tenant
+-- ============================================================================
+select pg_temp.expect_raises('select auth.update_tenant(''audit05'', {sysadmin}, ''audit05-t4'', {b_id}, ''Audit05 Tenant B renamed'', _code := ''audit05_b_new'', _is_removable := false)'
+    , '32001', 'sysadmin changes B''s is_removable and code (current behaviour)');
+
+select pg_temp.expect_eq(
+    (select format('removable %s, code %s', is_removable, code) from auth.tenant where tenant_id = pg_temp.ctx_int('b_id'))
+    , 'removable t, code audit05_b', 'B''s is_removable and code unchanged');
+
+-- with tenants.update_tenant in B as well, the tenant-1 check passes
+select pg_temp.grant_user(pg_temp.ctx_bigint('sysadmin'), pg_temp.ctx_int('b_id'), null, 'tenants.update_tenant');
+
+select pg_temp.expect_eq(
+    (select format('removable %s, code %s', t.__is_removable, t.__code)
+     from auth.update_tenant('audit05', pg_temp.ctx_bigint('sysadmin'), 'audit05-t4', pg_temp.ctx_int('b_id')
+         , 'Audit05 Tenant B renamed', _code := 'audit05_b_new', _is_removable := false) t)
+    , 'removable f, code audit05_b_new', 'sysadmin (also allowed in B) changes B''s is_removable and code');

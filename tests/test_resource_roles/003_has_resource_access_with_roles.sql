@@ -64,8 +64,8 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- get_resource_access_flags includes role sources: read (role) and write (direct)
 -- ============================================================================
-select pg_temp.expect_true(
-    (select array_agg(f.__access_flag order by f.__access_flag)
+select pg_temp.expect_eq(
+    (select jsonb_agg(jsonb_build_object('flag', f.__access_flag, 'source', f.__source) order by f.__access_flag, f.__source)
      from auth.get_resource_access_flags(pg_temp.ctx_bigint('user_2'), 'test-hra-8', 'asset', '{"id": 100}'::jsonb) f)
-        @> array['read', 'write']
-    , 'Flags include read and write');
+    , '[{"flag": "read", "source": "role:asset_reader"}, {"flag": "write", "source": "direct"}]'::jsonb
+    , 'Flags are exactly read (asset_reader role) and write (direct)');

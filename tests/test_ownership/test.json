@@ -1,4 +1,4 @@
 {
   "name": "Ownership",
-  "description": "Ownership management: assign/remove tenant and group owners, is_owner checks, get_tenant_owners, get_group_owners"
+  "description": "Ownership management: assign/remove tenant and group owners as a tenant admin, denials (no permission, tenant B admin), is_owner / has_owner, journal entries"
 }

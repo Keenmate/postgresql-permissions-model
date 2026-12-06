@@ -1,19 +1,20 @@
 -- ============================================================================
 -- Matrix returns all sub-types with flags
--- (user_2 has read on project 1000 from 008; read inherited across sub-types)
+-- (user_2 has read on project 1000 from 008, inherited by both sub-types; the
+-- 008 deny is for one invoice only, so it does not remove invoices read here)
 -- ============================================================================
-select pg_temp.expect_true(
-    (select count(*)
+select pg_temp.expect_eq(
+    (select string_agg(__resource_type, ',' order by __resource_type)
      from auth.get_resource_access_matrix(pg_temp.ctx_bigint('user_2'), 'test-matrix-1', 'project', '{"project_id": 1000}'::jsonb)
-     where __access_flag = 'read') >= 2
-    , 'Matrix returned read flag for >= 2 types');
+     where __access_flag = 'read')
+    , 'project,project.documents,project.invoices', 'Matrix returned read for the project and both sub-types');
 
 -- ============================================================================
 -- Denied flags excluded from matrix
 -- 008 denied one specific invoice; that does not deny "invoices of the project"
 -- (v2.13). Deny read on every invoice of project 1000 (partial key).
 -- ============================================================================
-select from auth.deny_resource_access('test', 1, 'test-matrix-2', 'project.invoices'
+select from auth.deny_resource_access('test', pg_temp.ctx_bigint('user_1'), 'test-matrix-2', 'project.invoices'
     , '{"project_id": 1000}'::jsonb, pg_temp.ctx_bigint('user_2'), array ['read']);
 
 select pg_temp.expect_eq(
@@ -22,17 +23,7 @@ select pg_temp.expect_eq(
      where __resource_type = 'project.invoices' and __access_flag = 'read')
     , 0, 'Denied flag excluded from matrix');
 
--- ============================================================================
--- System user gets full matrix: all types x valid flags per type
--- (project:4 + project.documents:4 + project.invoices:3 = 11)
--- ============================================================================
-select pg_temp.expect_eq(
-    (select count(*) from auth.get_resource_access_matrix(1, 'test-matrix-3', 'project', '{"project_id": 9999}'::jsonb))
-    , (select count(*)
-       from const.resource_type rt
-                inner join const.resource_type_flag rtf on rtf.resource_type_code = rt.code
-       where rt.path <@ 'project'::ext.ltree and rt.is_active = true)
-    , 'System user gets full matrix');
+-- (the system user's full matrix is checked in 011)
 
 -- ============================================================================
 -- Inherited + direct flags combined in matrix

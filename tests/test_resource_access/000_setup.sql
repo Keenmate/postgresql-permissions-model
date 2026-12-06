@@ -1,7 +1,10 @@
 -- ============================================================================
 -- SETUP: users, groups, second tenant, resource types
--- user_1 (system_admin) is the acting user for most tests;
+-- user_1 (system_admin, a test user, not user 1) is the acting user;
+-- user 1 itself is called only where a case tests the user-1 shortcut;
 -- user_2 is in the editors group, user_3 in the viewers group
+--
+-- context keys: user_1, user_2, user_3, group_1, group_2, tenant_2
 -- ============================================================================
 do $$
 declare
@@ -45,22 +48,18 @@ begin
 
     -- resource types; key_schema defines the expected jsonb structure for resource_id
     insert into const.resource_type (code, source, path, key_schema)
-    values ('document', 'test', 'document'::ext.ltree, '{"id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('document', 'test', 'document'::ext.ltree, '{"id": "bigint"}'::jsonb);
 
     insert into const.resource_type (code, source, path, key_schema)
-    values ('folder', 'test', 'folder'::ext.ltree, '{"id": "bigint"}'::jsonb)
-    on conflict do nothing;
+    values ('folder', 'test', 'folder'::ext.ltree, '{"id": "bigint"}'::jsonb);
 
     -- 'document' allows: read, write, delete, share, export
     insert into const.resource_type_flag (resource_type_code, access_flag_code)
-    values ('document', 'read'), ('document', 'write'), ('document', 'delete'), ('document', 'share'), ('document', 'export')
-    on conflict do nothing;
+    values ('document', 'read'), ('document', 'write'), ('document', 'delete'), ('document', 'share'), ('document', 'export');
 
     -- 'folder' allows: read, write, delete, share
     insert into const.resource_type_flag (resource_type_code, access_flag_code)
-    values ('folder', 'read'), ('folder', 'write'), ('folder', 'delete'), ('folder', 'share')
-    on conflict do nothing;
+    values ('folder', 'read'), ('folder', 'write'), ('folder', 'delete'), ('folder', 'share');
 
     perform unsecure.ensure_resource_access_partition('document');
     perform unsecure.ensure_resource_access_partition('folder');

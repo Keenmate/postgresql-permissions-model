@@ -1,4 +1,18 @@
 -- ============================================================================
+-- permissions: invitations.manage_templates in _tenant_id
+-- ============================================================================
+select pg_temp.expect_raises('select * from auth.ensure_invitation_templates(''test_ef'', {nobody}, ''test_ensure_functions''
+        , ''[{"code": "ef_denied", "title": "Denied"}]''::jsonb, 1, ''ef_test'')'
+    , '32001', 'a user without permission cannot ensure invitation templates');
+
+select pg_temp.expect_raises('select * from auth.ensure_invitation_templates(''test_ef'', {admin_b}, ''test_ensure_functions''
+        , ''[{"code": "ef_denied", "title": "Denied"}]''::jsonb, 1, ''ef_test'')'
+    , '32001', 'tenant-B admin cannot ensure invitation templates in tenant 1');
+
+select pg_temp.expect_count('select from auth.invitation_template where code = ''ef_denied'''
+    , 0, 'no template created by the denied calls');
+
+-- ============================================================================
 -- Create new invitation templates with actions
 -- ============================================================================
 do $$
@@ -6,7 +20,7 @@ declare
     __returned int;
 begin
     select count(*) into __returned
-    from auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions',
+    from auth.ensure_invitation_templates('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions',
         '[
             {
                 "code": "ef_invite_user",
@@ -56,7 +70,7 @@ declare
     __returned int;
 begin
     select count(*) into __returned
-    from auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+    from auth.ensure_invitation_templates('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"code": "ef_invite_user", "title": "Invite User"}, {"code": "ef_invite_admin", "title": "Invite Admin"}]'::jsonb
         , 1, 'ef_test');
 
@@ -75,7 +89,7 @@ declare
     __returned int;
 begin
     select count(*) into __returned
-    from auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions',
+    from auth.ensure_invitation_templates('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions',
         '[
             {"code": "ef_invite_user", "title": "Invite User"},
             {"code": "ef_invite_manager", "title": "Invite Manager", "default_message": "Welcome manager!"}
@@ -96,7 +110,7 @@ declare
     __returned int;
 begin
     select count(*) into __returned
-    from auth.ensure_invitation_templates('test_ef', 1, 'test_ensure_functions'
+    from auth.ensure_invitation_templates('test_ef', pg_temp.ctx_bigint('ensurer'), 'test_ensure_functions'
         , '[{"code": "ef_no_actions", "title": "No Actions Template"}]'::jsonb, 1, 'ef_test');
 
     perform pg_temp.expect_eq(

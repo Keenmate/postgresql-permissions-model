@@ -1,28 +1,29 @@
 -- ============================================================================
--- SETUP: Create test users and populate permission cache
+-- SETUP: two users holding users.read_users in tenant A with a filled permission
+--        cache, and the callers
+--
+-- context keys:
+--   a, b           tenants A and B
+--   disable_user   user to be disabled (users.read_users in A, cache filled)
+--   lock_user      user to be locked (users.read_users in A, cache filled)
+--   useradmin      tenant-1 admin: users.disable_user, enable_user, lock_user, unlock_user
+--   admin_b        tenant-B admin with the same permissions in tenant B only
+--   nobody         user without any permission
 -- ============================================================================
 do $$
 declare
-    __disable_user bigint;
-    __lock_user    bigint;
+    __a int := pg_temp.new_tenant('a');
+    __b int := pg_temp.new_tenant('b');
+    __disable_user bigint := pg_temp.new_user('disable_user');
+    __lock_user bigint := pg_temp.new_user('lock_user');
 begin
-    -- user to be disabled
-    insert into auth.user_info (created_by, updated_by, username, original_username, email, display_name, user_type_code, is_active, is_locked, can_login)
-    values ('test', 'test', 'test_disable_user', 'test_disable_user', 'test_disable@test.com', 'Test Disable User', 'normal', true, false, true)
-    returning user_id into __disable_user;
+    perform pg_temp.grant_user(__disable_user, __a, null, 'users.read_users');
+    perform pg_temp.grant_user(__lock_user, __a, null, 'users.read_users');
 
-    -- user to be locked
-    insert into auth.user_info (created_by, updated_by, username, original_username, email, display_name, user_type_code, is_active, is_locked, can_login)
-    values ('test', 'test', 'test_lock_user', 'test_lock_user', 'test_lock@test.com', 'Test Lock User', 'normal', true, false, true)
-    returning user_id into __lock_user;
+    -- fill the cache (a cached session)
+    perform unsecure.recalculate_user_permissions('test', __disable_user, __a);
+    perform unsecure.recalculate_user_permissions('test', __lock_user, __a);
 
-    perform pg_temp.ctx_set('disable_user', __disable_user);
-    perform pg_temp.ctx_set('lock_user', __lock_user);
-
-    -- pre-populate the cache (simulating a cached session)
-    insert into auth.user_permission_cache (created_by, user_id, tenant_id, tenant_uuid, groups, permissions, expiration_date)
-    select 'test', u.user_id, 1, t.uuid, array['test_group'], array['areas.public'], now() + interval '1 hour'
-    from auth.tenant t
-             cross join (values (__disable_user), (__lock_user)) u(user_id)
-    where t.tenant_id = 1;
-end $$;
+    perform pg_temp.new_admin('useradmin', 1, array['users.disable_user', 'users.enable_user', 'users.lock_user', 'users.unlock_user']);
+    perform pg_temp.new_admin('admin_b', __b, array['users.disable_user', 'users.enable_user', 'users.lock_user', 'users.unlock_user']);
+    perform pg_temp.new_user('nobody');end $$;

@@ -10,7 +10,8 @@
 --     ac_nobody    - nothing
 --   provider ac_aad (group mapping); svc_authenticator (3) logs users in
 --
--- context keys: abc, cde, full, abc_owner, abc_admin, cde_admin, nobody, g_staff, g_cde_staff
+-- context keys: abc, cde, full, abc_owner, abc_admin, cde_admin, nobody, g_staff, g_cde_staff,
+--               a_join, a_platform (001), anna, anna_login, step_welcome, step_platform, kate, bob (002)
 -- ============================================================================
 do $$
 declare

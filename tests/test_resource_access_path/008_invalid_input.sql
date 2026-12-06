@@ -33,6 +33,7 @@ select pg_temp.expect_raises('select auth.has_resource_access({user2}, ''test-co
     , '35010', 'has_resource_access rejects empty id + null path');
 
 -- has_resource_access also raises for system user (assert runs before shortcut)
+--   user 1 on purpose: this case tests the order against the user-1 shortcut
 select pg_temp.expect_raises('select auth.has_resource_access(1, ''test-corr-008-6'', ''fsitem'')'
     , '35010', 'has_resource_access rejects both-null even for system user');
 

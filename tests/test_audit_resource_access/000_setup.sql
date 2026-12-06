@@ -2,7 +2,12 @@
 -- SETUP
 --   types   d14_proj {proj} > d14_proj.doc {proj, doc}; d14_fs (path based)
 --   tenant  T; user U (plain); groups G1, G2 (U is in both)
---   rows    one scenario per project number, see 001
+--   rows    one scenario per project number, see 001 (inserted into the tables;
+--           the read side is under test)
+--   admin   holds resources.deny_access in T (the API deny in 001); admin_b holds
+--           it in a second tenant B only
+--
+-- context keys: t, u, g1, g2, b, admin, admin_b
 -- ============================================================================
 do $$
 declare
@@ -59,4 +64,7 @@ begin
     perform pg_temp.ctx_set('u', __u);
     perform pg_temp.ctx_set('g1', __g1);
     perform pg_temp.ctx_set('g2', __g2);
+
+    perform pg_temp.new_admin('admin', __t, array['resources.deny_access']);
+    perform pg_temp.new_admin('admin_b', pg_temp.new_tenant('b'), array['resources.deny_access']);
 end $$;

@@ -16,8 +16,12 @@ begin
     perform pg_temp.expect_eq(
         jsonb_build_object(
             'cache_rows', (select count(*) from auth.user_group_id_cache where user_id = pg_temp.ctx_bigint('user_2') and tenant_id = 1),
-            'has_groups', array_length(__group_ids, 1) > 0)
-        , '{"cache_rows": 1, "has_groups": true}'::jsonb, 'Cache populated with group IDs');
+            'group_ids', to_jsonb(__group_ids),
+            'cached_ids', (select to_jsonb(group_ids) from auth.user_group_id_cache
+                           where user_id = pg_temp.ctx_bigint('user_2') and tenant_id = 1))
+        , jsonb_build_object('cache_rows', 1, 'group_ids', jsonb_build_array(pg_temp.ctx_int('group_1'))
+            , 'cached_ids', jsonb_build_array(pg_temp.ctx_int('group_1')))
+        , 'Cache populated with user_2''s group (editors)');
 end $$;
 
 -- ============================================================================
@@ -32,11 +36,13 @@ begin
     into __exp_before;
     perform pg_temp.assert_true(__exp_before is not null, 'Cache row missing before second access');
 
-    perform unsecure.get_cached_group_ids(pg_temp.ctx_bigint('user_2'), 1);
-
     perform pg_temp.expect_eq(
-        (select expiration_date from auth.user_group_id_cache where user_id = pg_temp.ctx_bigint('user_2') and tenant_id = 1)
-        , __exp_before, 'Cache hit - expiration unchanged (same data returned)');
+        jsonb_build_object(
+            'group_ids', to_jsonb(unsecure.get_cached_group_ids(pg_temp.ctx_bigint('user_2'), 1)),
+            'expiration_unchanged', (select expiration_date from auth.user_group_id_cache
+                                     where user_id = pg_temp.ctx_bigint('user_2') and tenant_id = 1) = __exp_before)
+        , jsonb_build_object('group_ids', jsonb_build_array(pg_temp.ctx_int('group_1')), 'expiration_unchanged', true)
+        , 'Cache hit - same group ids returned, expiration unchanged');
 end $$;
 
 -- ============================================================================
@@ -49,8 +55,10 @@ select pg_temp.expect_true(
     (select expiration_date from auth.user_group_id_cache where user_id = pg_temp.ctx_bigint('user_2') and tenant_id = 1) <= now()
     , 'Cache invalidated after group member add');
 
-select pg_temp.expect_true(array_length(unsecure.get_cached_group_ids(pg_temp.ctx_bigint('user_2'), 1), 1) >= 2
-    , 'Cache rebuilt with >= 2 group IDs (includes new group)');
+select pg_temp.expect_eq(
+    (select array_agg(g order by g) from unnest(unsecure.get_cached_group_ids(pg_temp.ctx_bigint('user_2'), 1)) g)
+    , (select array_agg(g order by g) from unnest(array[pg_temp.ctx_int('group_1'), pg_temp.ctx_int('group_2')]) g)
+    , 'Cache rebuilt with exactly editors + viewers');
 
 delete from auth.user_group_member
 where user_group_id = pg_temp.ctx_int('group_2') and user_id = pg_temp.ctx_bigint('user_2') and created_by = 'test';

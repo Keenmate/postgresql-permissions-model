@@ -1,5 +1,11 @@
 -- ============================================================================
--- SETUP: inviter (system_admin), target user, group, second tenant, custom action type
+-- SETUP: inviter (system_admin, a test user, not user 1), target user, group,
+-- second tenant, custom action type
+--
+-- context keys: inviter, target, group, tenant_2, inv_1, inv_1_uuid, inv_1_on_create,
+--               new_user (001), sms_* (002), req_*, opt_inv (003), rej_* (004),
+--               cond_inv (005), tmpl, tmpl_inv, tmpl_on_create (006), rev_inv,
+--               exp_uuid, dbl_uuid (007), e2e_* (009)
 -- ============================================================================
 do $$
 declare
@@ -37,8 +43,7 @@ begin
             "message":         {"type": "string",  "required": false, "source": "invitation.message"},
             "tenant_id":       {"type": "integer", "required": true,  "source": "invitation.tenant_id"}
         }
-    }'::jsonb, 'test')
-    on conflict do nothing;
+    }'::jsonb, 'test');
 
     perform pg_temp.ctx_set('inviter', __inviter_id);
     perform pg_temp.ctx_set('target', __target_id);

@@ -10,10 +10,10 @@ declare
     __r    record;
 begin
     select count(*) into __rows
-    from auth.get_user_by_email_for_authentication(1, 'fail-notfound', 'regtest_nonexistent@test.com');
+    from auth.get_user_by_email_for_authentication(pg_temp.ctx_bigint('svc'), 'fail-notfound', 'regtest_nonexistent@test.com');
 
     select * into __r
-    from auth.create_user_login_attempt('reg_test', 1, 'fail-notfound', 'email', 'regtest_nonexistent@test.com', null, null);
+    from auth.create_user_login_attempt('reg_test', pg_temp.ctx_bigint('svc'), 'fail-notfound', 'email', 'regtest_nonexistent@test.com', null, null);
 
     perform pg_temp.expect_eq(
         jsonb_build_object('step1_rows', __rows, 'event_id', __r.__event_id
@@ -41,10 +41,10 @@ begin
     execute pg_temp.fill(_break);
 
     select * into __step1
-    from auth.get_user_by_email_for_authentication(1, _corr_id, 'regtest_user1@test.com');
+    from auth.get_user_by_email_for_authentication(pg_temp.ctx_bigint('svc'), _corr_id, 'regtest_user1@test.com');
 
     select * into __r
-    from auth.create_user_login_attempt('reg_test', 1, _corr_id, 'email', 'regtest_user1@test.com', __user_id, null);
+    from auth.create_user_login_attempt('reg_test', pg_temp.ctx_bigint('svc'), _corr_id, 'email', 'regtest_user1@test.com', __user_id, null);
 
     execute pg_temp.fill(_fix);
 

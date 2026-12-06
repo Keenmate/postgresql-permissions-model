@@ -35,10 +35,21 @@ select pg_temp.expect_eq((select count(*) from auth.user_identity where user_id 
     , 'Frank still has no identity');
 
 -- Gina: pre-provisioned without a provider
-select from auth.ensure_user_info('p18', 2, 'p18', 'gina@p18.com', 'Gina');
+do $$
+begin
+    perform pg_temp.ctx_set('gina', (select u.__user_id from auth.ensure_user_info('p18', 2, 'p18', 'gina@p18.com', 'Gina') u));
+end $$;
 
 select pg_temp.expect_eq((select l.__outcome_code from pg_temp.p18_login('gina', array[]::text[]) l)
     , 'err_username_already_exists', 'pre-provisioned without a provider: no claim (33024)');
+
+select pg_temp.expect_eq(
+    (select jsonb_build_object(
+        'gina_users', (select count(*) from auth.user_info where username = 'gina@p18.com')
+        , 'gina_identities', (select count(*) from auth.user_identity where user_id = pg_temp.ctx_bigint('gina'))
+        , 'uid_identities', (select count(*) from auth.user_identity where provider_code = 'p18_aad' and uid = 'uid-gina')))
+    , '{"gina_users": 1, "gina_identities": 0, "uid_identities": 0}'::jsonb
+    , 'the rejected login created no user or identity for Gina');
 
 -- Hank: has logged in before; a second account with his username cannot take over
 do $$

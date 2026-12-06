@@ -1,4 +1,4 @@
 {
   "name": "Search Functions",
-  "description": "All search functions: execution, filtering, pagination, empty results"
+  "description": "All search functions with dedicated callers: tenant-1 read_all_* / search_all across tenants, own-tenant permissions in tenant B, targeted reads, denials (32001 / 34002), filters, returned columns, pagination"
 }

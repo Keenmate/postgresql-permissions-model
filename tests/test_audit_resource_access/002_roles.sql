@@ -69,6 +69,8 @@ select pg_temp.expect_eq(pg_temp.d14_fs_has('r4.file', 'read'), false, 'r4.file 
 select pg_temp.d14_fs_agree('r4.file', 'read');
 
 -- the flags call names the role as the source
-select pg_temp.expect_true(exists(select from auth.get_resource_access_flags(pg_temp.ctx_bigint('u'), 'c', 'd14_fs', null, pg_temp.ctx_int('t'), 'r2.folder_a.hroch') f
-                                  where f.__access_flag = 'write' and f.__source = 'role:d14_editor')
-    , 'flags report role:d14_editor as the source');
+select pg_temp.expect_eq(
+    (select jsonb_agg(jsonb_build_object('flag', f.__access_flag, 'source', f.__source) order by f.__access_flag, f.__source)
+     from auth.get_resource_access_flags(pg_temp.ctx_bigint('u'), 'c', 'd14_fs', null, pg_temp.ctx_int('t'), 'r2.folder_a.hroch') f)
+    , '[{"flag": "read", "source": "role:d14_editor"}, {"flag": "write", "source": "role:d14_editor"}]'::jsonb
+    , 'flags are exactly read and write, both with role:d14_editor as the source');

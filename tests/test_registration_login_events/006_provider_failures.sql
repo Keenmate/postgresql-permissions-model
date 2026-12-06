@@ -18,7 +18,7 @@ begin
     execute pg_temp.fill(_break);
 
     select * into __r
-    from auth.ensure_user_from_provider('reg_test', 1, _corr_id, 'aad', 'regtest_aad_uid_1', 'regtest_aad_oid_1',
+    from auth.ensure_user_from_provider('reg_test', pg_temp.ctx_bigint('svc'), _corr_id, 'fx_aad', 'regtest_aad_uid_1', 'regtest_aad_oid_1',
         'regtest_aad_user', 'RegTest AAD User', 'regtest_aad@test.com');
 
     execute pg_temp.fill(_fix);
@@ -42,8 +42,8 @@ select pg_temp.expect_eq(pg_temp.provider_login_failure(
     , 'login disabled: outcome 33005, no user returned, login_disabled event persisted');
 
 select pg_temp.expect_eq(pg_temp.provider_login_failure(
-        'update auth.user_identity set is_active = false where provider_code = ''aad'' and user_id = {aad_user}'
-        , 'update auth.user_identity set is_active = true where provider_code = ''aad'' and user_id = {aad_user}', 'fail-provider-19')
+        'update auth.user_identity set is_active = false where provider_code = ''fx_aad'' and user_id = {aad_user}'
+        , 'update auth.user_identity set is_active = true where provider_code = ''fx_aad'' and user_id = {aad_user}', 'fail-provider-19')
     , '{"event_id": 33008, "user_id": null, "event": {"type": "user_login_failed", "reason": "identity_disabled"}}'::jsonb
     , 'identity disabled: outcome 33008, no user returned, identity_disabled event persisted');
 

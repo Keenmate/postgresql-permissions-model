@@ -1,14 +1,4 @@
 -- ============================================================================
--- Tables exist
--- ============================================================================
-select pg_temp.expect_eq(
-    (select count(*)::int
-     from information_schema.tables
-     where (table_schema = 'const' and table_name = 'language')
-        or (table_schema = 'public' and table_name = 'translation'))
-    , 2, 'Both tables exist');
-
--- ============================================================================
 -- Default 'en' language was seeded
 -- ============================================================================
 select pg_temp.expect_eq(
@@ -30,12 +20,8 @@ select pg_temp.expect_eq(
     , '3 categories, 9 events', '3 categories and 9 event codes exist');
 
 -- ============================================================================
--- Error functions exist
+-- event_message.language_code references const.language (fk_event_message_language)
 -- ============================================================================
-select pg_temp.expect_eq(
-    (select count(*)::int
-     from pg_proc p
-              inner join pg_namespace n on p.pronamespace = n.oid
-     where n.nspname = 'error'
-       and p.proname in ('raise_37001', 'raise_37002'))
-    , 2, 'Both error functions exist');
+select pg_temp.expect_raises('insert into const.event_message (created_by, updated_by, event_id, language_code, message_template)
+    values (''fxlt'', ''fxlt'', 10001, ''xx_nolang'', ''no such language'')'
+    , '23503', 'an event message in an unknown language is refused by the foreign key');

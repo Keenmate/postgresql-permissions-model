@@ -41,41 +41,106 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
 - **B-05 Duplicate global MFA policy fails on the raw constraint** (23505) instead of a domain error
   (`test_mfa_policy` 009).
 
+Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as current behaviour with a
+`-- backlog B-NN` comment, so fixing it means updating that case. All verified by reading the function.
+
+- **B-09 Reads about a user don't check that the user belongs to the caller's tenant (cross-tenant
+  read).** The permission is checked in the caller-supplied `_tenant_id`, the target user is never
+  scoped, so tenant B's admin reads a tenant-A user:
+  `auth.get_user_identity` / `get_user_identity_by_email` (`020:409` / `:434`, identity incl. provider
+  groups/roles and `user_data`), `get_user_last_selected_tenant` (`023:348`, tenant A's code),
+  `get_user_preferences` (`020:918`), `get_users_groups_and_permissions` (`022:790`; it rebuilds for every
+  tenant, `070:700-713`), `get_user_available_tenants` (`070:406`), `auth.get_mfa_status` (`038:219`).
+  Expected: 32001 / no row, or the permission in tenant 1 (v2.9 for global user state).
+- **B-10 `auth.get_effective_group_permissions` is not tenant-scoped** (`022:154` ->
+  `unsecure.get_effective_group_permissions` `019:688`; spec 04 OQ-18). Tenant B's admin passing
+  `_tenant_id = B` with A's group id gets A's group permissions. Expected 33011 like
+  `get_assigned_group_permissions` (`070:1742`, `validate_user_group_access`).
+- **B-11 User events are not tenant-scoped** (spec 08 Q-02). `auth.user_event` has no tenant column;
+  `search_user_events` (`028:71`) computes the effective tenant and never applies it,
+  `get_security_events` (`028:236`) and `get_user_audit_trail` (`028:125`) don't filter their user_event
+  part. A tenant-B auditor reads tenant-A users' events and failed logins.
+- **B-12 `auth.*` functions with no permission check:** `auth.get_user_by_provider_oid` (`020:939`) and
+  `auth.create_user_event` (`028:13`; anyone writes audit events for any user - the permission
+  `authentication.create_auth_event` exists but nothing checks it). Same question as B-08 for
+  `auth.get_tenant_by_id` (`023:46`).
+- **B-13 Global objects checked in the caller's tenant instead of tenant 1:** `auth.search_blacklist`
+  (`020:1150`; create/delete need tenant 1 since v2.9), `auth.create_service_user_info` (`020:268`;
+  also: omitting `_display_name` fails on the raw NOT NULL, 23502), `auth.get_provider_users` (`024:252`,
+  lists every user of the global provider; missed by v2.15).
+- **B-14 A tenant-B caller can spend a tenant-A user's MFA challenge.** `auth.create_mfa_challenge_attempt`
+  (`053:736`, check `:755`) checks `mfa.verify_mfa_challenge` in `_tenant_id`; a wrong code from B fails
+  the token and raises the user's global `failed_login_count` (D-04). `create_user_login_attempt`
+  (`053:488`) uses the same pattern - decide for the family. `create_mfa_challenge` is blocked from B only
+  because its inner `create_token` checks tenant 1.
+- **B-15 A targeted read checks `read_all_*` in the target tenant, not tenant 1**
+  (`internal.resolve_cross_tenant_access` `019:58-65`; spec 05 Q1, 08 Q-03). A tenant-1 admin with
+  `read_all_*` / `search_all` in tenant 1 sees all tenants but gets 32001 for one tenant, and can't look
+  up a soft-deleted tenant by id (`get_tenants`), which it needs to restore or purge.
+- **B-16 `auth.update_tenant` checks `tenants.update_tenant` in the target tenant first**
+  (`052:231`, checks `:239`, `:249`). A tenant-1 admin can't rename another tenant or change its code /
+  `is_removable` (the v2.5 comment says those are guarded by tenant 1) without also holding the
+  permission inside it.
+- **B-17 Outbound secrets are readable with a read permission.** `get_outbound_api_key_secret` /
+  `_by_id` (`026:638`, `:678`) pass `api_keys.search_all` as the cross-tenant permission, so a tenant-1
+  caller with only `search_all` reads any tenant's secret without `api_keys.read_outbound_secret`.
+- **B-18 `public.search_journal` denial fails with 42725** (`070:1134`, also `018:594`):
+  `internal.throw_no_permission(_user_id, '<code>')` is ambiguous between `(bigint, text)` and
+  `(bigint, text, integer default 1)` (`022:43`, `:53`), so a caller without
+  `journal.read_global_journal` in tenant 1 gets "function is not unique" instead of 32001, and no audit
+  record.
+- **B-19 `auth.get_user_permissions` labels rows by whole-row `is not null`** (`022:441-442`), which is
+  true only when every column is non-null: a perm-set assignment whose `source` is null comes back as
+  `assignment`, and (by reading) group rows of manual members never get `user_group`. Test the key
+  columns instead.
+- **B-20 `auth.update_provider` journals updates that didn't happen** (`062:343`): an unknown provider id
+  updates nothing, returns no row, still writes 16002 and upserts the name translation. Same pattern as
+  B-06.
+- **B-21 Raw or wrong error codes:** `delete_blacklist_user` (`056:851`) on a missing id raises 33018
+  ("username is blacklisted") with a raw message; `public.delete_event_code` (`062:1810`) on a code the
+  journal still uses fails on the raw FK (23503, was G-21); B-02's 33011 says "group id: 0" instead of
+  naming the title (the test input is right).
+- **B-22 `auth.search_api_keys` also returns outbound keys** (`026:110`, no `key_type = 'inbound'`
+  filter; spec I-06-12 says inbound only).
+- **B-23 Own MFA needs a permission (decide).** Enroll / confirm / disable need `mfa.*` in tenant 1 even
+  for yourself (`056:538` ff.); D-04 recommended own MFA without a permission, v2.9 kept self-service
+  only for password, identity link, profile and preferences. No seeded perm set but `system_admin`
+  grants them.
+- **B-24 Unlocking a group needs another permission than locking it (decide).** `unlock_user_group`
+  (`070:1368`) checks `groups.update_group`, `lock_user_group` (`070:1335`) `groups.lock_group`.
+- Open question, no number: `unsecure.check_user_blacklist` matches an oid across all providers but a
+  uid per provider (`test_user_blacklist` asserts it).
+
 ## Untested functions and paths
 
-- **G-01 `auth.delete_tenant` is not tested.** `test_group_members_and_delete_tenant` case 5 claims to,
+- ~~**G-01 `auth.delete_tenant` is not tested.**~~ Done in the user-1 pass. `test_group_members_and_delete_tenant` case 5 claims to,
   but calls `unsecure.delete_tenant` like case 4.
-- **G-02 `auth.get_tenant_owners` / `auth.get_group_owners`** are named in `test_ownership`'s
-  description but no case calls them.
-- **G-03 Changing a tenant's `is_removable` and code** (system admin) is named in `test_audit_tenancy`
+- ~~**G-02 `auth.get_tenant_owners` / `auth.get_group_owners`**~~ don't exist; removed from `test_ownership`'s
+  description.
+- ~~**G-03 Changing a tenant's `is_removable` and code**~~ Tested (`test_audit_tenancy` 004, `test_tenant_crud`); see B-16. (system admin) is named in `test_audit_tenancy`
   case 4 but not tested.
 - **G-04 The `tenant_created` notification** is only checked for the trigger existing
   (`test_audit_tenant_templates`), never for a notification being sent.
-- **G-05 `ensure_*` idempotency** (`test_ensure_functions`) counts rows only; nothing checks that
+- ~~**G-05 `ensure_*` idempotency**~~ Done. (`test_ensure_functions`) counts rows only; nothing checks that
   existing rows are left unchanged.
-- **G-06 No denied caller for the blacklist** (`create_blacklist_user`, `delete_blacklist_user`,
+- ~~**G-06 No denied caller for the blacklist**~~ Done. (`create_blacklist_user`, `delete_blacklist_user`,
   `search_blacklist`): no user without the permission, none holding it only outside tenant 1. Deleting
   a blacklist id that doesn't exist and oid matching per provider are untested too.
-- **G-07 "In tenant 1" is not tested** for `ensure_user_info` (`test_audit_preprovisioning`) and
-  `update_user_data` (`test_user_data`): the denied caller has no permissions at all, never the
+- **G-07 "In tenant 1" is not tested** for `update_user_data` (`test_user_data`; `ensure_user_info` done): the denied caller has no permissions at all, never the
   permission in another tenant only.
 - **G-08 `get_user_data` success path** (a user with `users.get_data` reading someone else) and the
   setter of the last selected tenant (tests set the column by `update`) are not tested.
-- **G-09 `auth.has_permission` for a disabled or locked user** is never called
+- ~~**G-09 `auth.has_permission` for a disabled or locked user**~~ Done. is never called
   (`test_disabled_locked_users` only tests `unsecure.recalculate_user_permissions`); nor what
   `enable_user` / `unlock_user` do to the cache.
 - **G-11 Tokens:** no caller without `tokens.*`, `set_token_as_failed_by_token` never called, the 15002
   journal entry not checked, a duplicate token value for the same target user goes through silently
   (earlier token invalidated first) - intended?
-- **G-12 MFA:** reuse of a recovery code and of a used/failed token is never tried; `test_mfa` 008 claims
-  expired and wrong-type tokens but tests neither; the 5th MFA failure's `user_auto_locked` event and lock
+- **G-12 MFA:** (token reuse, recovery-code reuse, expired and wrong-type tokens done) the 5th MFA failure's `user_auto_locked` event and lock
   length are not checked (`test_audit_authentication` 8).
 - **G-13 Lockout:** "attempts while locked don't count" never checks `failed_login_count`; window edge and
-  the 24h decay are not tested (`test_auto_lockout`); `update_sys_param` permission path never runs
-  (called as user 1 in `test_audit_authentication`).
-- **G-14 Groups:** deleting a system group is never refused in a test; `set_user_group_as_hybrid` "keeps
-  mappings" on a group without mappings and `set_user_group_as_internal` "removes non-manual members"
-  without any (`test_group_types`); a mapping still adding a user after v2.20 (`test_audit_default_groups`,
+  the 24h decay are not tested (`test_auto_lockout`); `update_sys_param` permission path is now tested.
+- **G-14 Groups:** (system group delete, hybrid/internal with real mappings and members done) a mapping still adding a user after v2.20 (`test_audit_default_groups`,
   whose "owner marks B Everyone default" block never runs since the column is gone).
 - **G-15 Platform groups:** a tenant-1 user with only `platform.read_platform_objects`, and who may call
   `update_tenant_platform_access`, are not tested; the 32001 denials don't check that nothing changed.
@@ -92,7 +157,7 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
 - **G-20 Global ops (`test_audit_global_ops`):** tenant-1 successes only check that nothing raised;
   resource roles and the tenant-B admin on event codes are not tested; `delete_language` targets a
   language that doesn't exist; description still says translations are validated against `_tenant_id`.
-- **G-21 Event codes:** deleting a code still referenced by journal entries is never tried (the test
+- ~~**G-21 Event codes:**~~ Done; the raw FK error is B-21. deleting a code still referenced by journal entries is never tried (the test
   deletes the journal rows first); "non-existent category" uses an out-of-range id too.
 - **G-22 `test_setup_verification`** checks objects up to about v2.0 only (no rules, actions, templates,
   `platform.*`).
@@ -100,121 +165,27 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
   calls don't raise; apart from the delete, nothing confirms they took effect. The tenant-1 admin never
   calls `verify_user_identity`, `update_user_preferences` or `disable_mfa`.
 
-## Suites that call as user 1 (permission logic never runs)
+## Suites that call as user 1 / weak tests
 
-User 1 passes every permission check straight away (CLAUDE.md test rule). These suites test mechanics
-only; switch the callers to a dedicated user with an explicit perm set and add a second tenant:
+Done in the user-1 / weak-test pass (2026-12-06): the 23 suites listed here before now call as
+`pg_temp.new_admin` users holding exactly the permissions they need, with a caller without the permission
+and a tenant-B admin per function family, and every weak-test note was fixed (exact values, returned
+columns, correlation filters, no chains, no `on conflict` leftovers). User 1 stays only where a case tests
+the shortcut on purpose (commented) and in setup steps. Left:
 
-| Suite | Calls as user 1 |
-|---|---|
-| `test_permission_crud` | every `auth.*` call: create_permission, create/update_perm_set, assign/unassign_permission, get_user_permissions |
-| `test_permission_checks` | `delete_user_info`, `get_users_groups_and_permissions` (the `has_permission(1, ...)` case tests the shortcut on purpose) |
-| `test_permission_cache_invalidation` | `auth.create_owner`, `auth.delete_owner` |
-| `test_ensure_functions` | every `ensure_*` call |
-| `test_tenant_crud` | update_tenant, create/delete_tenant, group members, create_user_group, get_tenant_users/groups, create/delete_owner |
-| `test_ownership` | create_owner, delete_owner |
-| `test_identity_and_providers` | every call: identity disable/enable/verify, get_user_identity(_by_email), get_user_by_provider_oid, get_user_last_selected_tenant, get_providers |
-| `test_audit_and_user_ops` | create_user_event, get_user_audit_trail, get_security_events, search_user_events; `update_user_password` on another user (the only non-self password case) |
-| `test_disabled_locked_users` | disable/lock/enable/unlock_user (the test is about the cache, not the permission) |
-| `test_user_blacklist` | user creation (`register_user`, `ensure_user_info`, `create_user_info`, ...): a real caller might get a permission error before 33018 |
-| `test_service_user_info` | `create_service_user_info` (column mapping only; no case for a caller without permission) |
-| `test_group_crud` | every call: create/update/delete group, members, mappings, assign/unassign, group permission reads |
-| `test_group_types` | every call: set external/hybrid/internal, create_external_user_group, enable/disable/lock/unlock |
-| `test_auth_group_member_tenant` | every call, incl. `can_manage_user_group` ("tenant owner" case only shows user 1) |
-| `test_mfa` | every call (enroll, confirm, status, challenge, attempt, disable) |
-| `test_mfa_policy` | every call (create/delete/get policies, reset_mfa, is_mfa_required) |
-| `test_search_functions` | every search call (api keys, outbound keys, users, groups, permissions, perm sets, tenants, journal, events) |
-| `test_correlation_id` | `search_journal`, `search_user_events` |
-| `test_event_code_management` | every call (event category/code/message create and delete, journal) |
-| `test_language_translation` | every call (languages, translations, copy, search, delete) |
-| `test_provider_crud` | every call (create/update/disable/enable/ensure/delete provider, get_provider_users, mapping) |
-| `test_outbound_api_keys` | every call (permission and `search` vs `search_all` paths never run) |
-| `test_tenant_soft_delete` | every call (delete/restore/purge only tested for state; denial is covered for a tenant-B admin in `test_audit_tenancy`) |
-
-## Weak or misleading tests
-
-- `test_permission_crud`: test 3 ("has_children") never reads `has_children`; test 6 deletes a perm set
-  with plain SQL; test 7 is a setup step counted as a case; test 10 checks `>= 2`; test 14 only checks
-  that an id came back (not the title/code a null title produces); test 16 compares row counts only.
-  Tests 2 -> 3, 10, 16 form a chain: one failure fails all four.
-- `test_permission_checks`: setup creates `pchk_test_group`, used by nothing; tests 13/14 check only
-  perm_a/perm_b, not groups or the full list; setup inserts permissions with fixed `node_path` '998'/'997'
-  and `on conflict do nothing`, so a leftover row is silently reused.
-- `test_permission_cache_invalidation`: the `pg_proc` check matches by name only (no schema/overload);
-  the test 9 assignment uses `on conflict do nothing`; tests 9 -> 10 and 11 -> 12 depend on each other.
-- `test_short_code`: cases 1-4 and 11-12 scan every permission in the database; cases 10 and 14 only
-  check that a column exists; cases 5, 6, 9 check the shape of the code, not its value; case 16 uses a
-  hard-coded id 999999.
-- `test_audit_permission_state`: the unknown-user check runs in tenant 1 with a hard-coded permission
-  code, so it says nothing about tenant B; cases 2-6 bundle several checks under one PASS line.
-- `test_tenant_crud`: "skipped (lifecycle covered by test_tenant_soft_delete)" always passes; pagination
-  passes with 0 rows; get_tenant_groups checks `>= 1` (returns 3); several cases only check id not null.
-- `test_group_members_and_delete_tenant`: case 1 only checks that the call doesn't raise; case 2 takes
-  `limit 1` without `order by`.
-- `test_audit_admin_hierarchy`: "the admin maps an Azure group to Tenant Admins" creates a rule
-  mapping; several "the admin ..." cases run as `ah_padmin`, not `ah_admin`; the "AH Team" block adds a
-  user to Tenant Members without asserting it; "tenant 1's too" aggregates every tenant's tenant_admin set
-  (sees other suites' data).
-- `test_audit_tenancy`: case 4 only checks that `create_tenant` returned an id, not that tenant D exists.
-- `test_audit_tenant_templates`: "the edits are journaled" expects exactly 12 rows (breaks when a
-  journaled operation is added).
-- `test_audit_cross_tenant`: "A's API key user has no permission assignment" passes trivially if the key
-  user lookup returns null; "no MFA policy created globally" only looks at `created_by = 't'`.
-- `test_registration_login_events`: "NULL request_context stored as NULL" only calls step 1, which logs
-  no event, so it passes on a missing row; provider registration/login event checks have no correlation
-  filter (`>= 1`, `limit 1`, "count went up").
-- `test_identity_and_providers`: "get_providers filters by is_active" creates no inactive provider;
-  disable/enable only check the id is not null.
-- `test_identity_user_data`: the journal check uses `@>` (extra keys pass); "unchanged" checks the journal,
-  not the stored data.
-- `test_audit_and_user_ops`: `get_security_events` / `get_user_audit_trail` check `count > 0` (any existing
-  event passes); the last selected tenant is compared with the function's own result, not tenant 1.
-- `test_user_blacklist`: pagination/search/reason filter check `> 0` / `>= 1`; returned columns never checked.
-- `test_audit_preprovisioning`: rejected logins (Dan with another oid, Gina) check only the outcome code,
-  not that no identity or user was created; Ivy never logs in.
-- `test_disabled_locked_users`: "can recalculate after re-enable/unlock" checks only that nothing raises.
-- `test_group_crud`: permission reads check `>= 1`, not which permission; create/update/member checks
-  look at the id only (flags and member rows never read).
-- `test_auth_group_member_tenant`: member/tenant lists check `>= 1`; setup uses `on conflict do nothing`
-  (may reuse leftovers).
-- `test_mfa_policy`: filter cases check `>= 1` per filter (an unfiltered result passes); hash checks
-  compare the first code only.
-- `test_mfa`: event checks match user + event type only (no correlation id or count).
-- `test_audit_rules`: rebuilds via `unsecure.recalculate_*` directly; `get_rules` mapping count depends
-  on file order; journal checks read only the first condition value.
-- `test_audit_platform_groups`: "a platform group outside tenant 1" only proves the table constraint
-  (raw `update`); the journal case takes the newest 13001 row, not the group it created.
-- `test_audit_authentication`: test.json says "never user 1" but `update_sys_param` and MFA enrollment run
-  as user 1; case 6 "persisted" checks only the unknown-email event.
-- `test_search_functions`: four "executes" cases were `count >= 0` (now `expect_ok`); filters check
-  `>= 1` without checking the row; pagination never checks `__total_items` or a second page.
-- `test_correlation_id`: the search_journal filter case never asserts that the null-correlation entry is
-  excluded (`total >= 1`).
-- `test_outbound_api_keys`: totals `>= 4` / `>= 1` where the data gives exact numbers; get-by-id cases
-  check only that an id came back.
-- `test_api_keys`: perm set assignment checks `> 0` rows; "11 / 12 columns" cases check two columns;
-  "returns created keys" accepts any total >= 3 in tenant 1; journal cases don't match the api_key_id.
-- `test_resource_access`: 009 case 1 checks `>= 2` (exactly 3; the comment about the invoices deny is
-  outdated) and duplicates 011 case 10; "grant counts per tenant" checks only `> 0`; "cache hit" never
-  compares the group ids; the revoke count is never asserted.
-- `test_resource_access_path`: `revoke_all` checks `>= 2` (exactly 2); tenant isolation calls
-  `has_resource_access` in a tenant the user has nothing to do with, so `false` may not come from path
-  scoping.
-- `test_resource_roles` / `test_audit_resource_access`: flag checks use `@>` or `like` on text (extra
-  flags pass, `"doc": 2` matches 20-29); `__source` never checked; idempotent create never checks the
-  existing role kept its flags.
-- `test_invitation`: `get_invitations` checks are lower bounds over all of tenant 1; "phase_code and
-  condition_code" reads `limit 1` without `order by`.
-- `test_audit_actions`: "the failure is journaled" takes the newest 24004 row, not the step's.
-- `test_language_translation`: lower bounds everywhere; "ordered by logical_order" checks only that the
-  first code isn't null; the FK and error-function checks only look at the catalog.
-- `test_provider_crud`: update/ensure never check that the stored name changed or stayed.
-- `test_cross_tenant_access`: get_perm_sets setup links an arbitrary permission (`limit 1`).
+- `test_resource_access`, `test_resource_access_path`, `test_resource_roles`, `test_invitation` act as a
+  test user holding `system_admin` (see G-17, G-18).
+- `test_ensure_functions` 005-010 keep step-plus-check `do` blocks (no later case depends on them).
+- `test_audit_preprovisioning` 001: "nothing was created" after a failed `expect_raises` can't fail (the
+  call is rolled back anyway).
+- `test_identity_and_providers` still sets the last selected tenant by `update` (the setter itself is
+  tested in `test_audit_and_user_ops`).
+- Not looked at in this pass: `test_user_data`, `test_tokens`, `test_auto_lockout`.
 
 ## Test infrastructure
 
-- **Shared fixture builders.** Setups repeat the same steps (tenant as user 1, users in a loop,
-  `unsecure.create_perm_set`, `assign_permission_as_system`). Add builders in `tests/shared/`
-  (`new_tenant`, `new_user`, `grant`, storing ids in ctx) and use them in the user-1 pass.
+- ~~**Shared fixture builders.**~~ `tests/shared/fixtures.sql` (`198a28b`).
+- **Test filters:** a bare term is a substring match and `test_xxx/` or `test_xxx[_]` match nothing; to
+  run one suite whose name is a prefix of another (`test_mfa`), use `test_mfa` plus `!test_mfa_policy`.
 - **Parallel runs on one database can deadlock** (seen twice while converting suites with parallel
   agents). Normal `runTests` is sequential; only matters for parallel tooling.

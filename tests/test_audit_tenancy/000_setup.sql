@@ -4,6 +4,9 @@
 --   admin_b  : tenant_admin perm set in B only
 --   owner_b  : tenant-wide owner of B, no perm set
 --   sysadmin : full_admin (tenant 1), NOT user 1
+--
+-- context keys: b_id, b_uuid, c_id, c_uuid, admin_b, owner_b, sysadmin
+--   (004 adds d_id)
 -- ============================================================================
 do $$
 declare

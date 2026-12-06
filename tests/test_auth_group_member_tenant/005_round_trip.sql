@@ -1,19 +1,18 @@
 -- ============================================================================
--- Re-add and verify round-trip works: add member, check tenant, remove member
+-- Round trip: add member, A becomes available, remove member, A is gone
 -- ============================================================================
-do $$
-declare
-    __member_id    bigint;
-    __tenant_count int;
-begin
-    select __user_group_member_id into __member_id
-    from auth.create_user_group_member('test_agmt', pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_int('group'), pg_temp.ctx_bigint('target'));
+select auth.create_user_group_member('test_agmt', pg_temp.ctx_bigint('admin'), 'agmt-7'
+    , pg_temp.ctx_int('group'), pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a'));
 
-    select count(*) into __tenant_count
-    from auth.get_user_available_tenants(pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_bigint('target'));
+select pg_temp.expect_eq(
+    (select string_agg(t.__tenant_id::text, ',')
+     from auth.get_user_available_tenants(pg_temp.ctx_bigint('admin'), 'agmt-7', pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a')) t)
+    , pg_temp.ctx_get('a'), 'Round trip: re-added member sees A');
 
-    perform auth.delete_user_group_member('test_agmt', pg_temp.ctx_bigint('caller'), 'test-agmt-corr', pg_temp.ctx_int('group'), pg_temp.ctx_bigint('target'));
+select auth.delete_user_group_member('test_agmt', pg_temp.ctx_bigint('admin'), 'agmt-7'
+    , pg_temp.ctx_int('group'), pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a'));
 
-    perform pg_temp.expect_eq(jsonb_build_object('member', __member_id is not null, 'tenants', __tenant_count >= 1)
-        , jsonb_build_object('member', true, 'tenants', true), 'Round-trip complete');
-end $$;
+select pg_temp.expect_eq(
+    jsonb_build_object('members', (select count(*) from auth.user_group_member where user_group_id = pg_temp.ctx_int('group'))
+        , 'tenants', (select count(*) from auth.get_user_available_tenants(pg_temp.ctx_bigint('admin'), 'agmt-7', pg_temp.ctx_bigint('target'), pg_temp.ctx_int('a'))))
+    , jsonb_build_object('members', 0, 'tenants', 0), 'Round trip: removed member sees no tenant');

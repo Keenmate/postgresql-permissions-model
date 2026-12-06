@@ -1,4 +1,4 @@
 {
   "name": "Group Types",
-  "description": "Group type switching (internal/external/hybrid), enable/disable, lock/unlock, create_external_user_group"
+  "description": "Group type switching (internal/external/hybrid), enable/disable, lock/unlock, create_external_user_group by a tenant admin; callers without the permission and the admin of another tenant are rejected and change nothing"
 }

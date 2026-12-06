@@ -4,23 +4,38 @@
 -- ==========================================
 select pg_temp.expect_eq(
     (select format('%s, %s, %s', d.__tenant_id, d.__uuid, d.__code)
-     from unsecure.delete_tenant('test_gm_dt', pg_temp.ctx_bigint('user_id'), 'test-correlation', pg_temp.ctx_int('tenant_id')) d)
-    , format('%s, %s, test_gm_dt_tenant', pg_temp.ctx_int('tenant_id'), pg_temp.ctx_get('tenant_uuid'))
-    , 'delete_tenant returned tenant_id, uuid, code');
+     from unsecure.delete_tenant('test_gm_dt', pg_temp.ctx_bigint('deleter'), 'test-correlation', pg_temp.ctx_int('a')) d)
+    , format('%s, %s, fx_a', pg_temp.ctx_int('a'), pg_temp.ctx_get('a_uuid'))
+    , 'unsecure.delete_tenant returned tenant_id, uuid, code');
 
 -- ==========================================
--- auth.delete_tenant returns correct 3-column structure
--- (was failing because select * included all tenant table columns)
--- new tenant, the case above deleted the first one;
--- uses unsecure.delete_tenant directly to test the wrapper independently
+-- auth.delete_tenant: a caller without tenants.delete_tenant is refused
 -- ==========================================
-insert into auth.tenant (created_by, updated_by, title, code, is_removable, is_assignable)
-values ('test_gm_dt', 'test_gm_dt', 'Test GM DT Tenant 2', 'test_gm_dt_tenant2', true, true);
+select pg_temp.expect_raises(
+    'select * from auth.delete_tenant(''test_gm_dt'', {nobody}, ''test-correlation'', ''{b_uuid}''::uuid, 1)'
+    , '32001', 'auth.delete_tenant without tenants.delete_tenant');
 
-select pg_temp.ctx_set('tenant2_id', (select tenant_id from auth.tenant where code = 'test_gm_dt_tenant2'));
+-- ==========================================
+-- auth.delete_tenant: tenant B's admin cannot delete tenant C (needs the permission in tenant 1)
+-- ==========================================
+select pg_temp.expect_raises(
+    'select * from auth.delete_tenant(''test_gm_dt'', {b_admin}, ''test-correlation'', ''{c_uuid}''::uuid, {b})'
+    , '32001', 'auth.delete_tenant by tenant B''s admin on tenant C');
 
 select pg_temp.expect_eq(
-    (select format('%s, %s', d.__tenant_id, d.__code)
-     from unsecure.delete_tenant('test_gm_dt', pg_temp.ctx_bigint('user_id'), 'test-correlation', pg_temp.ctx_int('tenant2_id')) d)
-    , format('%s, test_gm_dt_tenant2', pg_temp.ctx_int('tenant2_id'))
-    , 'auth.delete_tenant wrapper structure is valid');
+    (select deleted_at from auth.tenant where tenant_id = pg_temp.ctx_int('c'))
+    , null::timestamptz, 'tenant C is not deleted');
+
+-- ==========================================
+-- auth.delete_tenant returns the 3-column structure and soft-deletes the tenant
+-- (was failing because select * included all tenant table columns)
+-- ==========================================
+select pg_temp.expect_eq(
+    (select format('%s, %s, %s', d.__tenant_id, d.__uuid, d.__code)
+     from auth.delete_tenant('test_gm_dt', pg_temp.ctx_bigint('deleter'), 'test-correlation', pg_temp.ctx_get('b_uuid')::uuid, 1) d)
+    , format('%s, %s, fx_b', pg_temp.ctx_int('b'), pg_temp.ctx_get('b_uuid'))
+    , 'auth.delete_tenant returned tenant_id, uuid, code');
+
+select pg_temp.expect_true(
+    (select deleted_at is not null from auth.tenant where tenant_id = pg_temp.ctx_int('b'))
+    , 'auth.delete_tenant soft-deleted tenant B');

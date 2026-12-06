@@ -1,38 +1,37 @@
 -- ============================================================================
--- SETUP: user cache_test_user, member of group cache_test_group (tenant 1),
---   permission cache_test_perm, perm set cache_test_perm_set (tenant 1)
+-- SETUP: cache invalidation in tenant A, owner functions by dedicated admins
+--   user          - member of group (tenant A), holds perm sets ps (empty) and ps_full (perm)
+--   perm          - fixture permission (code fx_perm)
+--   owned         - group in tenant A for the owner functions; old_owner already owns it
+--   owner_admin   - tenants.assign_group_owner in tenant A
+--   owner_admin_b - tenants.assign_group_owner in tenant B
+--   nobody        - no permissions
 --
--- context keys: user, group, perm_set
--- fixtures: pg_temp.seed_cache(user) puts a valid (1 hour) tenant-1 cache row,
---   pg_temp.cache_count(user, valid_only) counts the user's tenant-1 cache rows
+-- context keys: a, b, user, group, owned, perm, ps, ps_full, owner_admin, owner_admin_b,
+--   nobody, old_owner (005 adds owner_id)
+-- fixtures: pg_temp.seed_cache(user) puts a valid (1 hour) tenant-A cache row,
+--   pg_temp.cache_count(user, valid_only) counts the user's tenant-A cache rows
 -- ============================================================================
 do $$
 declare
-    __user_id bigint;
+    __a     int    := pg_temp.new_tenant('a');
+    __b     int    := pg_temp.new_tenant('b');
+    __user  bigint := pg_temp.new_user('user');
+    __group int    := pg_temp.new_group('group', __a);
+    __owned int    := pg_temp.new_group('owned', __a);
+    __perm  text   := pg_temp.new_permission('perm');
 begin
-    insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email)
-    values ('test', 'test', 'normal', 'cache_test_user', 'cache_test_user', 'Cache Test User', 'cache_test@test.com')
-    on conflict (username) do update set display_name = 'Cache Test User'
-    returning user_id into __user_id;
-    perform pg_temp.ctx_set('user', __user_id);
+    perform pg_temp.add_member(__group, __user, __a);
 
-    insert into auth.user_group (created_by, updated_by, tenant_id, title, code, is_assignable, is_active)
-    values ('test', 'test', 1, 'Cache Test Group', 'cache_test_group', true, true)
-    on conflict do nothing;
-    perform pg_temp.ctx_set('group', (select user_group_id from auth.user_group where code = 'cache_test_group'));
+    perform pg_temp.new_perm_set('ps', __a, array[]::text[]);
+    perform pg_temp.new_perm_set('ps_full', __a, array[__perm]);
+    perform pg_temp.grant_user(__user, __a, 'ps');
+    perform pg_temp.grant_user(__user, __a, 'ps_full');
 
-    insert into auth.user_group_member (created_by, user_group_id, user_id, member_type_code)
-    values ('test', pg_temp.ctx_int('group'), __user_id, 'manual')
-    on conflict do nothing;
-
-    insert into auth.permission (created_by, updated_by, code, full_code, node_path, is_assignable)
-    values ('test', 'test', 'cache_test_perm', 'cache_test_perm'::ltree, '999'::ltree, true)
-    on conflict do nothing;
-
-    insert into auth.perm_set (created_by, updated_by, tenant_id, code, is_assignable)
-    values ('test', 'test', 1, 'cache_test_perm_set', true)
-    on conflict do nothing;
-    perform pg_temp.ctx_set('perm_set', (select perm_set_id from auth.perm_set where code = 'cache_test_perm_set' and tenant_id = 1));
+    perform pg_temp.new_admin('owner_admin', __a, array['tenants.assign_group_owner']);
+    perform pg_temp.new_admin('owner_admin_b', __b, array['tenants.assign_group_owner']);
+    perform pg_temp.new_user('nobody');
+    perform pg_temp.make_owner(pg_temp.new_user('old_owner'), __a, __owned);
 end $$;
 
 create function pg_temp.seed_cache(_user_id bigint) returns void
@@ -40,9 +39,9 @@ create function pg_temp.seed_cache(_user_id bigint) returns void
 as
 $$
 insert into auth.user_permission_cache (created_by, user_id, tenant_id, tenant_uuid, groups, permissions, expiration_date)
-select 'test', _user_id, 1, t.uuid, array['test'], array['test'], now() + interval '1 hour'
+select 'test', _user_id, t.tenant_id, t.uuid, array['test'], array['test'], now() + interval '1 hour'
 from auth.tenant t
-where t.tenant_id = 1
+where t.tenant_id = pg_temp.ctx_int('a')
 on conflict (user_id, tenant_id) do update set expiration_date = now() + interval '1 hour';
 $$;
 
@@ -53,6 +52,6 @@ $$
 select count(*)::int
 from auth.user_permission_cache
 where user_id = _user_id
-  and tenant_id = 1
+  and tenant_id = pg_temp.ctx_int('a')
   and (not _valid_only or expiration_date > now());
 $$;

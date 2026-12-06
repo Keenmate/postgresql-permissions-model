@@ -72,8 +72,10 @@ select pg_temp.expect_true(auth.has_permission(pg_temp.ctx_bigint('anna'), 'ru',
 select pg_temp.expect_true(exists(select from auth.tenant_memberships where tenant_id = pg_temp.ctx_int('fgh') and user_id = pg_temp.ctx_bigint('carl'))
     , 'carl is a member of FGH');
 select pg_temp.expect_eq(
-    (select array_to_string(p.__groups, ',') from unsecure.recalculate_user_permissions('ru', pg_temp.ctx_bigint('carl'), pg_temp.ctx_int('fgh')) p)
-    , 'fgh_members', 'carl gets tenant_member groups in FGH');
+    (select array_to_string(p.__groups, ',')
+     from auth.ensure_groups_and_permissions('ru', 3, 'ru', pg_temp.ctx_bigint('carl'), 'ru_pwd') p
+     where p.__tenant_id = pg_temp.ctx_int('fgh'))
+    , 'fgh_members', 'carl''s permission rebuild at login lists FGH Members in FGH');
 
 -- users who stop matching are removed
 select pg_temp.ru_login('anna', 'ru_aad', array['FGH']);
@@ -81,15 +83,13 @@ select pg_temp.expect_eq(pg_temp.ru_groups(pg_temp.ctx_bigint('anna')), 'fgh_mem
 select pg_temp.expect_false(auth.has_permission(pg_temp.ctx_bigint('anna'), 'ru', 'tenants.update_tenant', pg_temp.ctx_int('fgh'), _throw_err := false)
     , 'anna lost tenant_admin permissions');
 
--- the shared rule changes; the members follow at their next rebuild
-do $$
-begin
-    perform auth.update_rule('ru', pg_temp.ctx_bigint('fgh_admin'), 'ru', pg_temp.ctx_int('rule_staff'), 'FGH staff'
-        , '{"mode": "conditional", "conditions": [{"field": "email_domain", "op": "is", "values": ["fgh.cz"]}]}'
-        , _tenant_id := pg_temp.ctx_int('fgh'));
-    perform unsecure.recalculate_user_groups('ru', pg_temp.ctx_bigint('bob'), 'ru_aad');
-    perform unsecure.recalculate_user_groups('ru', pg_temp.ctx_bigint('carl'), 'ru_pwd');
-end $$;
+-- the shared rule changes; the members follow at their next login (permission rebuild)
+select auth.update_rule('ru', pg_temp.ctx_bigint('fgh_admin'), 'ru-edit-staff', pg_temp.ctx_int('rule_staff'), 'FGH staff'
+    , '{"mode": "conditional", "conditions": [{"field": "email_domain", "op": "is", "values": ["fgh.cz"]}]}'
+    , _tenant_id := pg_temp.ctx_int('fgh'));
+
+select auth.ensure_groups_and_permissions('ru', 3, 'ru', pg_temp.ctx_bigint('bob'), 'ru_aad', array['FGH']);
+select auth.ensure_groups_and_permissions('ru', 3, 'ru', pg_temp.ctx_bigint('carl'), 'ru_pwd');
 
 select pg_temp.expect_eq(pg_temp.ru_groups(pg_temp.ctx_bigint('bob')), '', 'bob no longer matches the edited rule');
 select pg_temp.expect_eq(pg_temp.ru_groups(pg_temp.ctx_bigint('carl')), '', 'carl no longer matches the edited rule');

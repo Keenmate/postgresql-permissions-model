@@ -31,6 +31,16 @@ select pg_temp.expect_raises('select auth.ensure_user_info(''p18'', 2, ''p18'', 
 select pg_temp.expect_eq((select l.__outcome_code from pg_temp.p18_login('dan', null, _uid := 'uid-fake', _oid := 'oid-fake') l)
     , 'err_username_already_exists', 'same username, other object id: 33024');
 
+select pg_temp.expect_eq(
+    (select jsonb_build_object(
+        'dan_users', (select count(*) from auth.user_info where username = 'dan@p18.com')
+        , 'fake_identities', (select count(*) from auth.user_identity
+                              where provider_code = 'p18_aad' and (uid = 'uid-fake' or provider_oid = 'oid-fake'))
+        , 'dan_identity', (select jsonb_agg(jsonb_build_object('uid', uid, 'oid', provider_oid))
+                           from auth.user_identity where user_id = pg_temp.ctx_bigint('dan'))))
+    , '{"dan_users": 1, "fake_identities": 0, "dan_identity": [{"uid": null, "oid": "oid-dan"}]}'::jsonb
+    , 'the rejected login created no user or identity and left Dan''s identity alone');
+
 -- Dan's first login
 do $$
 declare
@@ -50,3 +60,17 @@ select pg_temp.expect_eq(pg_temp.p18_tenants('dan'), 'p18_cde / admin: p18_cde',
 select pg_temp.expect_eq(
     (select l.__outcome_code || ':' || (l.__user_id = pg_temp.ctx_bigint('dan')) from pg_temp.p18_login('dan', array[]::text[]) l)
     , 'user_logged_in:true', 'Dan logs in again');
+
+-- Ivy's first login: claimed by her object id, uid filled in
+do $$
+begin
+    perform pg_temp.ctx_set('ivy_login'
+        , (select l.__outcome_code || ':' || (l.__user_id = pg_temp.ctx_bigint('ivy')) from pg_temp.p18_login('ivy', array[]::text[]) l));
+end $$;
+
+select pg_temp.expect_eq(pg_temp.ctx_get('ivy_login'), 'user_logged_in:true', 'Ivy logs in as the pre-provisioned user');
+select pg_temp.expect_eq(
+    (select jsonb_agg(jsonb_build_object('uid', uid, 'oid', provider_oid, 'verified', is_verified))
+     from auth.user_identity where user_id = pg_temp.ctx_bigint('ivy'))
+    , '[{"uid": "uid-ivy", "oid": "oid-ivy", "verified": true}]'::jsonb
+    , 'Ivy''s identity: uid filled in and verified, still one identity');

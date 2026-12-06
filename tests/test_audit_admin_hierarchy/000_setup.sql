@@ -8,9 +8,10 @@
 --     ah_padmin - tenant_admin + AH Perms (permissions.assign/unassign/update) in ABC
 --     ah_user, ah_user2 - nothing
 --     ah_full  - full_admin in tenant 1
+--   provider fx_aad (allows group mapping)
 --
 -- context keys: abc, owner, admin, padmin, user, user2, full, g_readers, g_admins,
---   g_members, ps_admin
+--   g_members, ps_admin, aad
 -- ============================================================================
 do $$
 declare
@@ -47,4 +48,5 @@ begin
     perform pg_temp.ctx_set('g_admins', (select ug.user_group_id from auth.user_group ug where ug.tenant_id = __t and ug.code = 'tenant_admins'));
     perform pg_temp.ctx_set('g_members', (select ug.user_group_id from auth.user_group ug where ug.tenant_id = __t and ug.code = 'tenant_members'));
     perform pg_temp.ctx_set('ps_admin', (select ps.perm_set_id from auth.perm_set ps where ps.tenant_id = __t and ps.code = 'tenant_admin'));
+    perform pg_temp.new_provider('aad');
 end $$;

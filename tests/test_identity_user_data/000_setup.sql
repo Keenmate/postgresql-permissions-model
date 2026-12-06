@@ -1,22 +1,21 @@
 -- ============================================================================
 -- SETUP
 --   iud_prov : test provider
---   admin    : full_admin perm set, NOT user 1 (user 1 bypasses every check)
+--   admin    : holds only users.get_user_identity in tenant 1 (NOT user 1, which
+--              bypasses every check); ensure_user_from_provider checks no permission
+--   nobody   : a user without any permission
+--   b        : a second tenant; admin_b holds users.get_user_identity there only
 --
--- context keys: admin
+-- context keys: admin, nobody, b, admin_b, user1 (001), user2 (001)
 -- ============================================================================
+insert into auth.provider (created_by, updated_by, code, is_active, allows_group_mapping)
+values ('iud_test', 'iud_test', 'iud_prov', true, false);
+
 do $$
 declare
-    __admin_id bigint;
+    __b integer := pg_temp.new_tenant('b');
 begin
-    insert into auth.provider (created_by, updated_by, code, is_active, allows_group_mapping)
-    values ('iud_test', 'iud_test', 'iud_prov', true, false);
-
-    insert into auth.user_info (created_by, updated_by, user_type_code, username, original_username, display_name, email, can_login)
-    values ('iud_test', 'iud_test', 'normal', 'iud_admin', 'iud_admin', 'IUD Admin', 'iud_admin@test.com', true)
-    returning user_id into __admin_id;
-
-    perform unsecure.assign_permission_as_system(null::integer, __admin_id, 'full_admin');
-
-    perform pg_temp.ctx_set('admin', __admin_id);
+    perform pg_temp.new_admin('admin', 1, array['users.get_user_identity']);
+    perform pg_temp.new_admin('admin_b', __b, array['users.get_user_identity']);
+    perform pg_temp.new_user('nobody');
 end $$;

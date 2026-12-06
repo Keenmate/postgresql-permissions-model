@@ -8,7 +8,8 @@
 --              an MFA policy; B : a group of its own for the positive checks
 --
 -- context keys: a_id, b_id, admin_b_id, owner_b_id, member_id, ga_id, gb_id,
---   key_a_id, key_b_id, inv_a_id, inv_a_uuid, tmpl_a_id, tmpl_g_id, mfa_a_id
+--   key_a_id, key_b_id, key_a_user_id, inv_a_id, inv_a_uuid, tmpl_a_id, tmpl_g_id,
+--   mfa_a_id, mfa_count (MFA policies after setup)
 -- ============================================================================
 do $$
 declare
@@ -63,4 +64,11 @@ begin
     perform pg_temp.ctx_set('tmpl_g_id', (select t.__template_id from auth.create_invitation_template('audit02', 1, 'audit02-setup', null, 'a02_tmpl_global', 'A02 global template') t));
 
     perform pg_temp.ctx_set('mfa_a_id', (select p.__mfa_policy_id from auth.create_mfa_policy('audit02', 1, 'audit02-setup', __a_id, null, null, true) p));
+
+    -- the technical user of A's key, and how many MFA policies exist before the attacks
+    perform pg_temp.ctx_set('key_a_user_id', (select ui.user_id
+                                              from auth.api_key ak
+                                                       inner join auth.user_info ui on ui.code = auth.generate_api_key_username(ak.api_key)
+                                              where ak.api_key_id = pg_temp.ctx_int('key_a_id')));
+    perform pg_temp.ctx_set('mfa_count', (select count(*) from auth.mfa_policy));
 end $$;

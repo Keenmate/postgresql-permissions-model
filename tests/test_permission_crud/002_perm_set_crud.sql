@@ -1,58 +1,70 @@
 -- ============================================================================
--- auth.create_perm_set creates a perm set
+-- auth.create_perm_set: tenant A's admin creates a perm set in A
 -- ============================================================================
 do $$
 declare
-    __perm_set_id   int;
-    __perm_set_code text;
+    __r record;
 begin
     select ps.__perm_set_id, ps.__code
-    from auth.create_perm_set('perm_crud_test', 1, 'pc-corr-4', 'PC Test Perm Set',
-        false, true, array[pg_temp.ctx_get('child_perm_code')]) ps
-    into __perm_set_id, __perm_set_code;
+    from auth.create_perm_set('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-4', 'PC Test Perm Set',
+        false, true, array[pg_temp.ctx_get('ps_perm')], pg_temp.ctx_int('a')) ps
+    into __r;
 
-    perform pg_temp.ctx_set('perm_set_id', __perm_set_id);
-    perform pg_temp.ctx_set('perm_set_code', __perm_set_code);
-    perform pg_temp.assert_not_null(__perm_set_id, 'perm set id');
-    perform pg_temp.expect_eq(__perm_set_code, 'pc_test_perm_set', 'perm set created');
+    perform pg_temp.ctx_set('perm_set_id', __r.__perm_set_id);
+    perform pg_temp.ctx_set('perm_set_code', __r.__code);
 end $$;
 
--- ============================================================================
--- auth.update_perm_set updates the title
--- ============================================================================
 select pg_temp.expect_eq(
-    (select ps.__perm_set_id
-     from auth.update_perm_set('perm_crud_test', 1, 'pc-corr-5', pg_temp.ctx_int('perm_set_id'), 'PC Test Perm Set Updated') ps)
-    , pg_temp.ctx_int('perm_set_id'), 'perm set updated');
+    (select format('%s|%s|%s|%s', ps.code, ps.tenant_id = pg_temp.ctx_int('a'), ps.is_system, ps.is_assignable)
+     from auth.perm_set ps
+     where ps.perm_set_id = pg_temp.ctx_int('perm_set_id'))
+    , 'pc_test_perm_set|t|f|t', 'perm set created in tenant A');
+
+select pg_temp.expect_eq(
+    (select string_agg(p.full_code::text, ',' order by p.full_code)
+     from auth.perm_set_perm psp
+              inner join auth.permission p on p.permission_id = psp.permission_id
+     where psp.perm_set_id = pg_temp.ctx_int('perm_set_id'))
+    , 'fx_ps_perm', 'perm set holds the given permission');
+
+select pg_temp.expect_raises('select * from auth.create_perm_set(''perm_crud_test'', {nobody}, ''pc-corr-4'', ''PC Denied Set'', false, true, null, {a})'
+    , '32001', 'user without permissions cannot create a perm set');
+
+select pg_temp.expect_raises('select * from auth.create_perm_set(''perm_crud_test'', {admin_b}, ''pc-corr-4'', ''PC Denied Set'', false, true, null, {a})'
+    , '32001', 'tenant-B admin cannot create a perm set in tenant A');
+
+select pg_temp.expect_count('select from auth.perm_set where code = ''pc_denied_set'''
+    , 0, 'denied calls created no perm set');
 
 -- ============================================================================
--- delete perm set by direct SQL (no auth.delete_perm_set function exists)
+-- auth.update_perm_set: tenant A's admin renames upd_set
 -- ============================================================================
 do $$
-declare
-    __perm_set_id int := pg_temp.ctx_int('perm_set_id');
 begin
-    delete from auth.permission_assignment where perm_set_id = __perm_set_id;
-    delete from auth.perm_set_perm where perm_set_id = __perm_set_id;
-    delete from auth.perm_set where perm_set_id = __perm_set_id;
-
-    perform pg_temp.expect_false(exists(select from auth.perm_set where perm_set_id = __perm_set_id), 'perm set deleted');
+    perform pg_temp.ctx_set('upd_result'
+        , (select ps.__perm_set_id
+           from auth.update_perm_set('perm_crud_test', pg_temp.ctx_bigint('admin'), 'pc-corr-5', pg_temp.ctx_int('upd_set')
+               , 'PC Test Perm Set Updated', true, pg_temp.ctx_int('a')) ps));
 end $$;
 
--- ============================================================================
--- recreate perm set for the assignment tests
--- ============================================================================
-do $$
-declare
-    __perm_set_id   int;
-    __perm_set_code text;
-begin
-    select ps.__perm_set_id, ps.__code
-    from auth.create_perm_set('perm_crud_test', 1, 'pc-corr-7', 'PC Test Perm Set 2',
-        false, true, array[pg_temp.ctx_get('child_perm_code')]) ps
-    into __perm_set_id, __perm_set_code;
+select pg_temp.expect_eq(pg_temp.ctx_int('upd_result'), pg_temp.ctx_int('upd_set'), 'update_perm_set returns the updated perm set');
 
-    perform pg_temp.ctx_set('perm_set_id', __perm_set_id);
-    perform pg_temp.ctx_set('perm_set_code', __perm_set_code);
-    perform pg_temp.expect_true(__perm_set_id is not null, 'perm set recreated');
-end $$;
+select pg_temp.expect_eq(
+    (select t.value
+     from public.translation t
+     where t.data_group = 'perm_set' and t.data_object_code = 'upd_set' and t.context = 'title' and t.language_code = 'en')
+    , 'PC Test Perm Set Updated', 'perm set title updated');
+
+select pg_temp.expect_raises('select * from auth.update_perm_set(''perm_crud_test'', {admin_b}, ''pc-corr-6'', {upd_set}, ''PC Hijacked'', true, {b})'
+    , '32006', 'tenant-B admin cannot update tenant A''s perm set through tenant B');
+
+select pg_temp.expect_raises('select * from auth.update_perm_set(''perm_crud_test'', {nobody}, ''pc-corr-6'', {upd_set}, ''PC Hijacked'', true, {a})'
+    , '32001', 'user without permissions cannot update a perm set');
+
+select pg_temp.expect_eq(
+    (select format('%s|%s', t.value, ps.is_assignable)
+     from auth.perm_set ps
+              inner join public.translation t
+                         on t.data_group = 'perm_set' and t.data_object_code = ps.code and t.context = 'title' and t.language_code = 'en'
+     where ps.perm_set_id = pg_temp.ctx_int('upd_set'))
+    , 'PC Test Perm Set Updated|t', 'denied updates changed nothing');

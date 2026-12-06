@@ -43,6 +43,7 @@ select pg_temp.expect_eq(
 
 -- ============================================================================
 -- System user sees all resources in filter
+--   user 1 on purpose: this case tests the user-1 shortcut
 -- ============================================================================
 select pg_temp.expect_eq(
     (select array_agg(__resource_id order by (__resource_id ->> 'id')::int)

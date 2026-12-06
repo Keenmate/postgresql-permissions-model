@@ -1,4 +1,4 @@
 {
   "name": "Permission Cache Invalidation",
-  "description": "Cache invalidation on permission changes, soft/hard invalidation, parameter validation, provider validation, owner functions"
+  "description": "Cache invalidation on permission changes in tenant A (soft/hard), parameter and provider validation, group owner create/delete by a tenant-A admin with denials for users without the permission and a tenant-B admin"
 }
