@@ -69,6 +69,31 @@ pg_temp.ctx_bigint('helper')                       -- read: ctx_get (text), ctx_
 
 Not `set_config('test_xx.key', ...)` / `current_setting(...)` and not temp tables for ids.
 
+## Fixtures
+
+`shared/fixtures.sql` (loaded by default) builds the usual setup as the system. Each builder takes a
+context key, stores the new id under it and returns it; names and codes are `fx_<key>`.
+
+```sql
+do $$
+declare
+    __a int := pg_temp.new_tenant('a');                                   -- default template groups
+    __b int := pg_temp.new_tenant('b');
+    __g int := pg_temp.new_group('g', __a);
+begin
+    perform pg_temp.new_admin('admin', __a, array['groups.create_member']); -- user + perm set 'admin_ps'
+    perform pg_temp.new_perm_set('readers', __a, array['users.read_users']); -- code = key
+    perform pg_temp.grant_group(__g, __a, 'readers');                   -- or grant_user(__u, __a, null, 'users.read_users')
+    perform pg_temp.add_member(__g, pg_temp.new_user('member'), __a);
+    perform pg_temp.make_owner(pg_temp.new_user('owner'), __b);         -- _user_group_id := ... for a group owner
+    perform pg_temp.new_permission('perm');                             -- ctx holds the full code
+    perform pg_temp.new_provider('aad');                                -- ctx holds 'fx_aad'
+end $$;
+```
+
+`new_admin` is the way to get a caller that is not user 1: it holds exactly the listed permissions in
+one tenant.
+
 ## Rules
 
 - Don't call security-relevant functions as user 1: it passes every permission check straight away. Use

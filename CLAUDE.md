@@ -505,6 +505,7 @@ All tests are organized as suite directories with `test.json` manifests:
 2. The `tests.json` defaults apply: transaction isolation (rolled back, so no `9xx_cleanup.sql`), `search_path` set, debee's `pg_temp` helpers and `shared/assert.sql` loaded - no `set search_path`, no banners
 3. One case = one `pg_temp.expect_*` call (`expect_eq`, `expect_true`/`false`, `expect_count`, `expect_raises` with the sqlstate, `expect_ok`); pass ids between files with `pg_temp.ctx_set` / `ctx_bigint` and `{key}` placeholders
 4. A step later cases depend on goes in its own statement before its check (a failing check rolls back its block)
+5. Build setup with the `shared/fixtures.sql` builders (`pg_temp.new_tenant`, `new_user`, `new_admin`, `new_perm_set`, `new_group`, `grant_user`/`grant_group`, `add_member`, `make_owner`, `new_permission`, `new_provider`); `new_admin` gives a caller with exactly the listed permissions in one tenant instead of user 1
 
 Flat `test_*.sql` files still run, but get neither the shared helpers nor the rollback.
 

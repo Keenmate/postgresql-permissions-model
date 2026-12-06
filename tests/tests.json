@@ -5,7 +5,7 @@
     "continue_on_failure": true,
     "search_path": "public, const, ext, stage, helpers, internal, unsecure, auth, triggers",
     "helpers": true,
-    "setup": ["shared/assert.sql"]
+    "setup": ["shared/assert.sql", "shared/fixtures.sql"]
   },
   "order": [
     "test_connection",
@@ -36,6 +36,7 @@
     "smoke": [
       "test_connection",
       "test_connectivity",
+      "test_fixtures",
       "test_setup_verification"
     ],
     "users": [

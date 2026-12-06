@@ -1,0 +1,4 @@
+{
+  "name": "Fixture builders",
+  "description": "shared/fixtures.sql: tenants, users, perm sets, admins, groups, members, owners, permissions and providers come out as promised"
+}
