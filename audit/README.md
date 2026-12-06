@@ -11,6 +11,7 @@ missing tests. Performance testing comes after this audit and uses the `perf` ta
 | `use-cases.md` | The deployment scenarios, a checklist every decision and change is walked through. |
 | `decisions.md` | Cross-domain design decisions distilled from the specs' open questions. Answers are applied back to the specs. |
 | `findings/NN-<domain>.md` | Findings from the analysis pass, one file per domain. |
+| `backlog.md` | Open bugs, untested paths and weak tests found along the way, not yet scheduled. |
 | `coverage.py` / `coverage.md` | Which functions are called by any test. Regenerate with `python audit/coverage.py`. |
 | `../tests/test_audit_<domain>/` | Tests written in the verify pass. A failing test confirms a finding. |
 
