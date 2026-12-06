@@ -11,8 +11,8 @@ for application developers.
 - Every update script that changes a function signature, return shape, error behaviour or required
   permission adds a section here (see CLAUDE.md).
 
-**Minimum database version:** a library checks `public.check_version('2.26', 'postgresql_permissionmodel')`
-at startup (currently 2.26) and refuses to run against an older database. The versions below are not backward compatible.
+**Minimum database version:** a library checks `public.check_version('2.27', 'postgresql_permissionmodel')`
+at startup (currently 2.27) and refuses to run against an older database. The versions below are not backward compatible.
 
 ---
 
@@ -73,6 +73,35 @@ Library rules:
    user *and* a wrong password on purpose (no account enumeration).
 4. Exceptions still mean faults: the service user lacks a permission (32001), bad arguments, the
    provider is not active, a blacklisted identity. Surface them as errors, not as login failures.
+
+---
+
+## v2.27 — what a tenant admin may read about a user (`074`)
+
+**Status in keen-auth-permissions: not adopted.**
+
+No signature or return-shape changes; only who may call what.
+
+- **Now needs the permission in tenant 1** (whatever `_tenant_id` is passed), reading yourself stays free
+  where marked:
+  - `auth.get_user_identity` - `users.get_user_identity` (self free)
+  - `auth.get_user_identity_by_email` - `users.get_user_identity`
+  - `auth.get_user_by_provider_oid` - `users.get_user_identity` (**was not checked at all**)
+  - `auth.get_mfa_status` - `mfa.get_mfa_status` (self free, new)
+  - `auth.get_user_available_tenants` - `users.get_available_tenants` (self free)
+  - `auth.get_user_last_selected_tenant`, `auth.get_user_preferences` - `users.get_data` (self free)
+  - `auth.create_user_login_attempt` - `authentication.create_user_login_attempt`
+  - `auth.create_mfa_challenge_attempt` - `mfa.verify_mfa_challenge`
+  - `auth.create_user_event` about another user - `authentication.create_auth_event` (**was not checked**;
+    an event about yourself, or with no target, stays free). `svc_authenticator` holds it.
+- **`auth.get_users_groups_and_permissions`** with `_tenant_id <> 1`: 33001 for a user who is no member of
+  that tenant, and only that tenant's row. With `_tenant_id = 1` (the login path) unchanged.
+- **`auth.get_effective_group_permissions`**: 33011 for a group outside `_tenant_id`.
+- **Outbound secrets** (`auth.get_outbound_api_key_secret`, `_by_id`) from tenant 1 need
+  `api_keys.read_outbound_secret` in tenant 1 as well as `api_keys.search_all`.
+- **Targeted reads** (`_tenant_id = 1` with `_target_tenant_id`) check the read-all permission in tenant 1;
+  callers no longer need it inside the target tenant.
+- The seeded service users are unaffected: `svc_authenticator` holds all of the above in tenant 1.
 
 ---
 

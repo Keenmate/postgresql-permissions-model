@@ -82,12 +82,15 @@ begin
                                               , pg_temp.ctx_bigint('mfa_user'), 'totp') c));
 end $$;
 
--- backlog B-14: create_mfa_challenge_attempt checks mfa.verify_mfa_challenge in _tenant_id, so an
--- admin (or service) of tenant B spends a tenant-A user's challenge and counts a failure toward the
--- user's global lockout; expected 32001 and the token still valid (lockout is global user state, D-04)
+-- a challenge attempt changes the user's global lockout state: mfa.verify_mfa_challenge in tenant 1
+-- (B-14, v2.27), so the admin of tenant B can't spend a tenant-A user's challenge
+select pg_temp.expect_raises('select * from auth.create_mfa_challenge_attempt(''t'', {mfa_admin_b}, ''test-corr-mfa-05w'', {mfa_user}, ''{token_uid}'', false, null, null, {mfa_b})'
+    , '32001', 'tenant-B admin cannot attempt a tenant-A user''s challenge');
+
 select pg_temp.expect_eq(
-    (select jsonb_build_object('event_id', r.__event_id, 'failed_login_count', r.__failed_login_count)
-     from auth.create_mfa_challenge_attempt('t', pg_temp.ctx_bigint('mfa_admin_b'), 'test-corr-mfa-05w'
-         , pg_temp.ctx_bigint('mfa_user'), pg_temp.ctx_get('token_uid'), false, null, null, pg_temp.ctx_int('mfa_b')) r)
-    , jsonb_build_object('event_id', 38004, 'failed_login_count', 1)
-    , 'tenant-B admin fails a tenant-A user''s challenge: outcome 38004, failure counted (current behaviour)');
+    (select jsonb_build_object('state', t.token_state_code, 'failed_login_count', coalesce(ls.failed_login_count, 0))
+     from auth.token t
+              left join auth.user_login_state ls on ls.user_id = t.user_id
+     where t.uid = pg_temp.ctx_get('token_uid'))
+    , '{"state": "valid", "failed_login_count": 0}'::jsonb
+    , 'the refused attempt left the token valid and counted no failure');

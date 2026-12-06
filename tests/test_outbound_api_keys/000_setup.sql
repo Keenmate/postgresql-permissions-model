@@ -9,6 +9,7 @@
 --   admin_b       tenant b: the same permissions as oak_admin, in b
 --   root          tenant 1: api_keys.search_all (cross-tenant reads from the admin tenant)
 --   root_regular  tenant 1: api_keys.search only (no search_all)
+--   root_secret   tenant 1: api_keys.search_all + read_outbound_secret
 --   (later files) key1, key2, inbound, key3, key4, key5, key_b, key_upper
 -- ============================================================================
 do $$
@@ -23,4 +24,5 @@ begin
         , 'api_keys.delete_api_key', 'api_keys.search', 'api_keys.read_outbound_secret']);
     perform pg_temp.new_admin('root', 1, array['api_keys.search_all']);
     perform pg_temp.new_admin('root_regular', 1, array['api_keys.search']);
+    perform pg_temp.new_admin('root_secret', 1, array['api_keys.search_all', 'api_keys.read_outbound_secret']);
 end $$;

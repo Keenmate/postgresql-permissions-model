@@ -1,6 +1,6 @@
 # PostgreSQL Permissions Model
 
-> **Status: experimental.** The current v2 line (update scripts `048`–`073`, versions 2.1–2.26) is still
+> **Status: experimental.** The current v2 line (update scripts `048`–`074`, versions 2.1–2.27) is still
 > being audited and redesigned. Function signatures, permissions and behaviour may change without notice,
 > so don't rely on it in production yet. `CHANGELOG.md` and `client-library-notes.md` list what changed.
 

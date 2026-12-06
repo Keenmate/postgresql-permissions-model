@@ -44,15 +44,15 @@ Source of the first batch: the test rework onto debee 1.5 (2026-12-05, commits `
 Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as current behaviour with a
 `-- backlog B-NN` comment, so fixing it means updating that case. All verified by reading the function.
 
-- **B-09 Reads about a user don't check that the user belongs to the caller's tenant (cross-tenant
-  read).** The permission is checked in the caller-supplied `_tenant_id`, the target user is never
+- ~~**B-09 Reads about a user don't check that the user belongs to the caller's tenant (cross-tenant
+  read).**~~ Fixed in v2.27 (`074`, D-20). The permission was checked in the caller-supplied `_tenant_id`, the target user is never
   scoped, so tenant B's admin reads a tenant-A user:
   `auth.get_user_identity` / `get_user_identity_by_email` (`020:409` / `:434`, identity incl. provider
   groups/roles and `user_data`), `get_user_last_selected_tenant` (`023:348`, tenant A's code),
   `get_user_preferences` (`020:918`), `get_users_groups_and_permissions` (`022:790`; it rebuilds for every
   tenant, `070:700-713`), `get_user_available_tenants` (`070:406`), `auth.get_mfa_status` (`038:219`).
   Expected: 32001 / no row, or the permission in tenant 1 (v2.9 for global user state).
-- **B-10 `auth.get_effective_group_permissions` is not tenant-scoped** (`022:154` ->
+- ~~**B-10 `auth.get_effective_group_permissions` is not tenant-scoped**~~ Fixed in v2.27 (`022:154` ->
   `unsecure.get_effective_group_permissions` `019:688`; spec 04 OQ-18). Tenant B's admin passing
   `_tenant_id = B` with A's group id gets A's group permissions. Expected 33011 like
   `get_assigned_group_permissions` (`070:1742`, `validate_user_group_access`).
@@ -60,7 +60,7 @@ Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as c
   `search_user_events` (`028:71`) computes the effective tenant and never applies it,
   `get_security_events` (`028:236`) and `get_user_audit_trail` (`028:125`) don't filter their user_event
   part. A tenant-B auditor reads tenant-A users' events and failed logins.
-- **B-12 `auth.*` functions with no permission check:** `auth.get_user_by_provider_oid` (`020:939`) and
+- ~~**B-12 `auth.*` functions with no permission check:**~~ Fixed in v2.27 (`get_tenant_by_id` still open, B-08): `auth.get_user_by_provider_oid` (`020:939`) and
   `auth.create_user_event` (`028:13`; anyone writes audit events for any user - the permission
   `authentication.create_auth_event` exists but nothing checks it). Same question as B-08 for
   `auth.get_tenant_by_id` (`023:46`).
@@ -68,12 +68,12 @@ Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as c
   (`020:1150`; create/delete need tenant 1 since v2.9), `auth.create_service_user_info` (`020:268`;
   also: omitting `_display_name` fails on the raw NOT NULL, 23502), `auth.get_provider_users` (`024:252`,
   lists every user of the global provider; missed by v2.15).
-- **B-14 A tenant-B caller can spend a tenant-A user's MFA challenge.** `auth.create_mfa_challenge_attempt`
+- ~~**B-14 A tenant-B caller can spend a tenant-A user's MFA challenge.**~~ Fixed in v2.27 (both attempts in tenant 1). `auth.create_mfa_challenge_attempt`
   (`053:736`, check `:755`) checks `mfa.verify_mfa_challenge` in `_tenant_id`; a wrong code from B fails
   the token and raises the user's global `failed_login_count` (D-04). `create_user_login_attempt`
   (`053:488`) uses the same pattern - decide for the family. `create_mfa_challenge` is blocked from B only
   because its inner `create_token` checks tenant 1.
-- **B-15 A targeted read checks `read_all_*` in the target tenant, not tenant 1**
+- ~~**B-15 A targeted read checks `read_all_*` in the target tenant, not tenant 1**~~ Fixed in v2.27
   (`internal.resolve_cross_tenant_access` `019:58-65`; spec 05 Q1, 08 Q-03). A tenant-1 admin with
   `read_all_*` / `search_all` in tenant 1 sees all tenants but gets 32001 for one tenant, and can't look
   up a soft-deleted tenant by id (`get_tenants`), which it needs to restore or purge.
@@ -81,7 +81,7 @@ Found by the user-1 / weak-test pass (2026-12-06). Each is pinned in a test as c
   (`052:231`, checks `:239`, `:249`). A tenant-1 admin can't rename another tenant or change its code /
   `is_removable` (the v2.5 comment says those are guarded by tenant 1) without also holding the
   permission inside it.
-- **B-17 Outbound secrets are readable with a read permission.** `get_outbound_api_key_secret` /
+- ~~**B-17 Outbound secrets are readable with a read permission.**~~ Fixed in v2.27. `get_outbound_api_key_secret` /
   `_by_id` (`026:638`, `:678`) pass `api_keys.search_all` as the cross-tenant permission, so a tenant-1
   caller with only `search_all` reads any tenant's secret without `api_keys.read_outbound_secret`.
 - **B-18 `public.search_journal` denial fails with 42725** (`070:1134`, also `018:594`):

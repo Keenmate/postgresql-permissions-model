@@ -7,8 +7,8 @@ select pg_temp.expect_eq(
          , pg_temp.ctx_bigint('user1'), pg_temp.ctx_int('a')) r)
     , 't|{fx_pchk_group}|{fx_perm_a,fx_perm_b}', 'user1 resolves to tenant A, its group and both permissions');
 
-select pg_temp.expect_count('select from auth.get_users_groups_and_permissions(''pchk_test'', {resolver}, ''pchk-corr-014'', {user2}, {a})'
-    , 0, 'User without assignments resolves to no tenant');
+select pg_temp.expect_raises('select from auth.get_users_groups_and_permissions(''pchk_test'', {resolver}, ''pchk-corr-014'', {user2}, {a})'
+    , '33001', 'a user who is no member of tenant A is not found there');
 
 -- ============================================================================
 -- denials
@@ -19,11 +19,15 @@ select pg_temp.expect_raises('select * from auth.get_users_groups_and_permission
 select pg_temp.expect_raises('select * from auth.get_users_groups_and_permissions(''pchk_test'', {resolver_b}, ''pchk-corr-015'', {user1}, {a})'
     , '32001', 'Tenant-B resolver cannot resolve in tenant A');
 
--- backlog B-09: a tenant-B caller should see nothing of user1's tenant-A groups and permissions
--- (no row, or an error). The function checks the permission in _tenant_id but then calls
--- unsecure.recalculate_user_permissions(..., null), which returns every tenant of the target.
+-- outside tenant 1 only a member of the caller's tenant, and only that tenant's part (B-09, v2.27)
+select pg_temp.expect_raises('select * from auth.get_users_groups_and_permissions(''pchk_test'', {resolver_b}, ''pchk-corr-016'', {user1}, {b})'
+    , '33001', 'Tenant-B resolver does not find user1, a member of tenant A only');
+
+-- once user1 is also a member of B, the resolver of B sees only B's part
+select pg_temp.grant_user(pg_temp.ctx_bigint('user1'), pg_temp.ctx_int('b'), null, pg_temp.ctx_get('perm_a'));
+
 select pg_temp.expect_eq(
-    (select string_agg(format('%s|%s', r.__tenant_id = pg_temp.ctx_int('a'), r.__permissions), ';')
-     from auth.get_users_groups_and_permissions('pchk_test', pg_temp.ctx_bigint('resolver_b'), 'pchk-corr-016'
+    (select string_agg(format('%s|%s', r.__tenant_id = pg_temp.ctx_int('b'), r.__permissions), ';')
+     from auth.get_users_groups_and_permissions('pchk_test', pg_temp.ctx_bigint('resolver_b'), 'pchk-corr-017'
          , pg_temp.ctx_bigint('user1'), pg_temp.ctx_int('b')) r)
-    , 't|{fx_perm_a,fx_perm_b}', 'Tenant-B resolver reads user1''s tenant-A permissions (current behaviour, see backlog)');
+    , 't|{fx_perm_a}', 'Tenant-B resolver sees only user1''s tenant-B permissions');

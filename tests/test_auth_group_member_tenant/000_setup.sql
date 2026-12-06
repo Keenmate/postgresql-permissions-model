@@ -14,6 +14,7 @@
 --                 users.get_available_tenants and users.read_users (D-19: what group grants) in A
 --   admin_b       the same permissions in B only
 --   reader        only users.read_users in A
+--   sys           users.get_available_tenants in tenant 1 (global user data, D-20)
 --   owner         tenant owner of A (no perm set of its own)
 --   owner_b       tenant owner of B
 --   gowner        owner of group (not of the tenant)
@@ -41,6 +42,7 @@ begin
     perform pg_temp.new_admin('admin', __a, __perms);
     perform pg_temp.new_admin('admin_b', __b, __perms);
     perform pg_temp.new_admin('reader', __a, array['users.read_users']);
+    perform pg_temp.new_admin('sys', 1, array['users.get_available_tenants']);
     perform pg_temp.make_owner(pg_temp.new_user('owner'), __a);
     perform pg_temp.make_owner(pg_temp.new_user('owner_b'), __b);
     perform pg_temp.make_owner(pg_temp.new_user('gowner'), __a, __group);

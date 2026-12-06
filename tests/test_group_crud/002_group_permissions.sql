@@ -40,14 +40,9 @@ select pg_temp.expect_eq(
 select pg_temp.expect_raises('select auth.get_effective_group_permissions(''grp_crud_test'', {target}, ''gc-corr-8d'', {group_id}, {a})'
     , '32001', 'get_effective_group_permissions without groups.get_permissions');
 
--- backlog B-10: auth.get_effective_group_permissions should check that the group belongs to
--- _tenant_id (33011, like get_assigned_group_permissions); today the admin of B reads A's group
-select pg_temp.expect_eq(
-    (select string_agg(p.__full_code, ',')
-     from auth.get_effective_group_permissions('grp_crud_test', pg_temp.ctx_bigint('admin_b'), 'gc-corr-8e'
-              , pg_temp.ctx_int('group_id'), pg_temp.ctx_int('b')) p)
-    , pg_temp.ctx_get('perm')
-    , 'get_effective_group_permissions of A''s group by the admin of B (current: not scoped)');
+-- the group must belong to _tenant_id (B-10, v2.27)
+select pg_temp.expect_raises('select auth.get_effective_group_permissions(''grp_crud_test'', {admin_b}, ''gc-corr-8e'', {group_id}, {b})'
+    , '33011', 'get_effective_group_permissions of A''s group by the admin of B');
 
 -- ============================================================================
 -- auth.get_assigned_group_permissions

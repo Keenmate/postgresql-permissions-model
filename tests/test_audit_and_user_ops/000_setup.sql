@@ -5,7 +5,7 @@
 --   a, b          tenants A and B; a_uuid, b_uuid: their uuids
 --   user          test user with an email identity, member of tenant A (direct grant)
 --   other         second plain user (target of the forged event)
---   auditor       tenant-1 admin: authentication.read_all_user_events
+--   auditor       tenant-1 admin: authentication.read_all_user_events, create_auth_event
 --   auditor_b     tenant-B admin: authentication.read_user_events, authentication.read_all_user_events in B
 --   useradmin     tenant-1 admin: users.change_password, users.update_user_data, users.get_data,
 --                 users.update_last_selected_tenant
@@ -29,7 +29,7 @@ begin
     perform pg_temp.ctx_set('b_uuid', (select t.uuid::text from auth.tenant t where t.tenant_id = __b));
 
     perform pg_temp.new_user('other');
-    perform pg_temp.new_admin('auditor', 1, array['authentication.read_all_user_events']);
+    perform pg_temp.new_admin('auditor', 1, array['authentication.read_all_user_events', 'authentication.create_auth_event']);
     perform pg_temp.new_admin('auditor_b', __b, array['authentication.read_user_events', 'authentication.read_all_user_events']);
     perform pg_temp.new_admin('useradmin', 1, array['users.change_password', 'users.update_user_data', 'users.get_data'
         , 'users.update_last_selected_tenant']);

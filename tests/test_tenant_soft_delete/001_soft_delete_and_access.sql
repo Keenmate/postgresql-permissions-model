@@ -65,11 +65,13 @@ select pg_temp.expect_eq(
      where gt.__tenant_id = pg_temp.ctx_int('life'))
     , '{"rows": 1, "deleted_at": true, "purged_at": false}'::jsonb, 'get_tenants exposes deleted_at for management');
 
--- backlog B-15: with _target_tenant_id, resolve_cross_tenant_access checks
--- tenants.get_all_tenants in the target tenant, not in tenant 1. A soft-deleted tenant grants
--- nothing, so the tenant-1 admin can't look it up by id; it should be checked in tenant 1
-select pg_temp.expect_raises('select auth.get_tenants({sys_admin}, ''sd-corr'', 1, {life})'
-    , '32001', 'get_tenants by target id of a soft-deleted tenant fails (Q-03)');
+-- with _target_tenant_id, tenants.get_all_tenants is checked in tenant 1 (B-15, v2.27), so the
+-- tenant-1 admin looks up the soft-deleted tenant by id, e.g. to restore or purge it
+select pg_temp.expect_eq(
+    (select jsonb_agg(jsonb_build_object('id', gt.__tenant_id, 'deleted_at', gt.__deleted_at is not null))
+     from auth.get_tenants(pg_temp.ctx_bigint('sys_admin'), 'sd-corr', 1, pg_temp.ctx_int('life')) gt)
+    , jsonb_build_array(jsonb_build_object('id', pg_temp.ctx_int('life'), 'deleted_at', true))
+    , 'get_tenants by target id finds the soft-deleted tenant');
 
 select pg_temp.expect_eq(
     (select jsonb_build_object('deleted_at', gt.__deleted_at is not null, 'purged_at', gt.__purged_at is not null)

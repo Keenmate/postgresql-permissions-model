@@ -112,8 +112,7 @@ select pg_temp.expect_raises('select * from auth.get_user_identity({nobody}, ''i
 select pg_temp.expect_raises('select * from auth.get_user_identity({admin_b}, ''iud-8'', {user1}, ''iud_prov'')'
     , '32001', 'tenant B''s admin cannot read an identity through tenant 1');
 
--- backlog B-09: get_user_identity checks users.get_user_identity in _tenant_id and never
--- looks at the target user, so tenant B's admin reads the identity (groups, roles,
--- user_data) of a user outside B. It should be refused (32001) or return no row.
-select pg_temp.expect_count('select 1 from auth.get_user_identity({admin_b}, ''iud-9'', {user1}, ''iud_prov'', _tenant_id := {b})'
-    , 1, 'tenant B''s admin still reads a user outside B with _tenant_id := B (B-xx)');
+-- identities are global user data: users.get_user_identity in tenant 1, whatever _tenant_id says
+-- (B-09, v2.27)
+select pg_temp.expect_raises('select * from auth.get_user_identity({admin_b}, ''iud-9'', {user1}, ''iud_prov'', _tenant_id := {b})'
+    , '32001', 'tenant B''s admin cannot read an identity with _tenant_id := B either');

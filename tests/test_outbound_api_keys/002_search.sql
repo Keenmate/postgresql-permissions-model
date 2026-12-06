@@ -58,18 +58,25 @@ select pg_temp.expect_eq(
 select pg_temp.expect_raises('select * from auth.search_outbound_api_keys({root_regular}, ''oak-corr-search-reg'', null, 1, 10, 1)'
     , '32001', 'tenant 1 caller without api_keys.search_all is refused');
 
--- internal.resolve_cross_tenant_access checks search_all in the target tenant, not in tenant 1
--- (same as test_search_functions), so root with search_all in tenant 1 only is refused
-select pg_temp.expect_raises('select * from auth.search_outbound_api_keys({root}, ''oak-corr-search-root-t'', null, 1, 10, 1, {b})'
-    , '32001', 'tenant 1 search_all without the permission in the target tenant is refused');
+-- a targeted read checks api_keys.search_all in tenant 1, where the caller is (B-15, v2.27)
+select pg_temp.expect_eq(
+    (select jsonb_agg(r.__service_code order by r.__service_code)
+     from auth.search_outbound_api_keys(pg_temp.ctx_bigint('root'), 'oak-corr-search-root-t', '{"search_text": "oaksvc"}'::jsonb, 1, 10, 1, pg_temp.ctx_int('b')) r)
+    , (select jsonb_agg(ak.service_code order by ak.service_code)
+       from auth.api_key ak
+       where ak.tenant_id = pg_temp.ctx_int('b') and ak.key_type = 'outbound' and ak.service_code like 'oaksvc%')
+    , 'tenant 1 search_all narrows to tenant b');
 
--- backlog B-17: get_outbound_api_key_secret from tenant 1 checks only api_keys.search_all (a read permission);
--- reading a secret should also need api_keys.read_outbound_secret
+-- reading a secret from tenant 1 needs api_keys.read_outbound_secret there too, not only search_all
+-- (B-17, v2.27)
+select pg_temp.expect_raises('select * from auth.get_outbound_api_key_secret(''oak_test'', {root}, ''oak-corr-secret-root'', ''oaksvc_bravo'', 1)'
+    , '32001', 'tenant 1 search_all alone cannot read tenant b''s secret');
+
 select pg_temp.expect_eq(
     (select jsonb_agg(jsonb_build_object('id', r.__api_key_id, 'secret_ok', r.__encrypted_secret = '\x4444'::bytea))
-     from auth.get_outbound_api_key_secret('oak_test', pg_temp.ctx_bigint('root'), 'oak-corr-secret-root', 'oaksvc_bravo', 1) r)
+     from auth.get_outbound_api_key_secret('oak_test', pg_temp.ctx_bigint('root_secret'), 'oak-corr-secret-root2', 'oaksvc_bravo', 1) r)
     , jsonb_build_array(jsonb_build_object('id', pg_temp.ctx_int('key_b'), 'secret_ok', true))
-    , 'tenant 1 search_all reads tenant b''s secret without read_outbound_secret (current behaviour)');
+    , 'tenant 1 search_all + read_outbound_secret reads tenant b''s secret');
 
 -- ============================================================================
 -- search_outbound_api_keys filters by service_code / search_text

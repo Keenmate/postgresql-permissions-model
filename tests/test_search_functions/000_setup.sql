@@ -15,10 +15,10 @@
 --   t1_reader   tenant 1: every read_all_* / search_all plus read_permissions, read_global_journal
 --   b_reader    tenant b: the own-tenant read permissions
 --   t1_regular  tenant 1: only the own-tenant api_keys.search (not search_all)
---   t1_target   api_keys.search_all + users.read_all_users in tenant 1 and in a (targeted reads)
+--   t1_target   api_keys.search_all + users.read_all_users in tenant 1 (targeted reads)
 --   nobody      no permissions
 --
--- context keys: a, b, t1_reader, b_reader, t1_regular, t1_target, t1_target_in_a, nobody, srch_ua, srch_ub, srch_ga, srch_gb,
+-- context keys: a, b, t1_reader, b_reader, t1_regular, t1_target, nobody, srch_ua, srch_ub, srch_ga, srch_gb,
 --               srch_psa, srch_psb, srch_perm, srch_pg1, srch_pg2, srch_pg3, ue_corr
 -- ============================================================================
 do $$
@@ -40,11 +40,8 @@ begin
         'permissions.read_perm_sets', 'tenants.read_tenants', 'journal.read_journal',
         'authentication.read_user_events']);
     perform pg_temp.new_admin('t1_regular', 1, array['api_keys.search']);
-    -- a targeted read checks the read_all_* permission in the target tenant (spec Q1 / Q-03),
-    -- so t1_target holds it in tenant 1 and in a
+    -- a targeted read needs the read_all_* permission in tenant 1 only (B-15, v2.27)
     perform pg_temp.new_admin('t1_target', 1, array['api_keys.search_all', 'users.read_all_users']);
-    perform pg_temp.new_perm_set('t1_target_in_a', __a, array['api_keys.search_all', 'users.read_all_users']);
-    perform pg_temp.grant_user(pg_temp.ctx_bigint('t1_target'), __a, 't1_target_in_a');
     perform pg_temp.new_user('nobody');
     perform pg_temp.grant_user(__ua, __a, null, 'users.read_users');
     perform pg_temp.grant_user(__ub, __b, null, 'users.read_users');

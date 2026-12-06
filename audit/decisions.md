@@ -341,6 +341,21 @@ including to themselves.
     set, a group owner the group's permissions. Tenant actions get the check when they are built
     (step 6).
 
+### D-20 What may a tenant admin read about a user?
+Raised by the user-1 test pass (backlog B-09, B-14, 2026-12-06): reads about a user check the permission
+in the caller's `_tenant_id` and never look at the target, so tenant B's admin reads a tenant-A user.
+- **Who "admin" is:** whoever holds the permission in a tenant - a tenant admin, a custom set, a platform
+  group in scope or a tenant owner in tenant N; a system admin in tenant 1. Self always reads own data.
+- **Answer** (the user, 2026-12-06: "follow what SharePoint does ... a site collection admin doesn't
+  really have anything else under control than the things happening in your tenant, so if a user needs
+  an MFA reset, that's out of your reach"): the read-side mirror of D-04.
+  - **Tenant-local data** (the user's groups and permissions in N) - a tenant-N admin, for a member of N
+    (`auth.tenant_memberships`), and only N's part.
+  - **Global user data** (identities and IdP claims, identity by email, MFA status, available tenants,
+    last selected tenant, preferences) - the permission in tenant 1, or self.
+  - **Login and MFA attempts** (`create_user_login_attempt`, `create_mfa_challenge_attempt`) change
+    global lockout state: the permission in tenant 1.
+
 ---
 
 ## B. Clear bugs, no decision needed

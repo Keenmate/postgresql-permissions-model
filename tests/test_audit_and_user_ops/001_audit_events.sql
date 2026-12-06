@@ -22,10 +22,12 @@ select pg_temp.expect_eq(
     , '{"context": {"ip": "10.0.0.1", "user_agent": "TestAgent"}, "data": {"detail": "password_auth"}}'::jsonb
     , 'request_context and event_data stored');
 
--- backlog B-12: auth.create_user_event checks no permission (authentication.create_auth_event exists but
--- nothing checks it); a caller without permission should get 32001, but can write any user's audit events
-select pg_temp.expect_ok('select * from auth.create_user_event(''t'', {nobody}, ''aud-forged'', ''user_login'', {other})'
-    , 'a user without permission writes an event for another user (current behaviour)');
+-- an event about someone else needs authentication.create_auth_event in tenant 1 (B-12, v2.27)
+select pg_temp.expect_raises('select * from auth.create_user_event(''t'', {nobody}, ''aud-forged'', ''user_login'', {other})'
+    , '32001', 'a user without permission cannot write an event for another user');
+
+select pg_temp.expect_ok('select * from auth.create_user_event(''t'', {nobody}, ''aud-self'', ''user_logout'', {nobody})'
+    , 'a user writes an event about itself without the permission');
 
 -- ============================================================================
 -- auth.get_user_audit_trail: read_all_user_events in tenant 1, read_user_events in a tenant

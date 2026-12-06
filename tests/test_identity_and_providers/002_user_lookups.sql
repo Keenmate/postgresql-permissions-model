@@ -1,5 +1,5 @@
 -- ============================================================================
--- get_user_identity_by_email: needs users.get_user_identity in _tenant_id
+-- get_user_identity_by_email: needs users.get_user_identity in tenant 1 (D-20)
 -- ============================================================================
 select pg_temp.expect_eq(
     (select jsonb_build_object('id', r.__user_identity_id, 'provider', r.__provider_code, 'uid', r.__uid, 'user', r.__user_id)
@@ -11,12 +11,9 @@ select pg_temp.expect_eq(
 select pg_temp.expect_raises('select * from auth.get_user_identity_by_email({nobody}, ''idp-email-n'', ''idp_test_user1@test.com'', ''fx_idp'')'
     , '32001', 'a user without permission cannot look up an identity by email');
 
--- backlog B-09: a tenant-B admin should not find a non-member's identity by email (expected: no row or 32001)
-select pg_temp.expect_eq(
-    (select r.__user_identity_id
-     from auth.get_user_identity_by_email(pg_temp.ctx_bigint('admin_b'), 'idp-email-b', 'idp_test_user1@test.com', 'fx_idp'
-                                        , _tenant_id := pg_temp.ctx_int('b')) r)
-    , pg_temp.ctx_bigint('identity'), 'tenant-B admin finds a tenant-A user''s identity by email (current behaviour)');
+-- identities are global user data: users.get_user_identity in tenant 1 (B-09, v2.27)
+select pg_temp.expect_raises('select * from auth.get_user_identity_by_email({admin_b}, ''idp-email-b'', ''idp_test_user1@test.com'', ''fx_idp'', _tenant_id := {b})'
+    , '32001', 'tenant-B admin cannot look up an identity by email');
 
 -- ============================================================================
 -- get_user_by_id: returns the caller itself (no target parameter)
@@ -41,14 +38,15 @@ select pg_temp.expect_eq(
     , jsonb_build_object('user', pg_temp.ctx_bigint('user'), 'username', 'idp_test_user1')
     , 'user found by OID');
 
--- backlog B-12: get_user_by_provider_oid checks no permission at all; a caller without permission
--- should get 32001 (expected), but gets the user
-select pg_temp.expect_eq(
-    (select r.__user_id from auth.get_user_by_provider_oid(pg_temp.ctx_bigint('nobody'), 'idp-byoid-n', 'idp_test_oid_1') r)
-    , pg_temp.ctx_bigint('user'), 'a user without permission finds a user by OID (current behaviour)');
+-- get_user_by_provider_oid needs users.get_user_identity in tenant 1 (B-12, v2.27)
+select pg_temp.expect_raises('select * from auth.get_user_by_provider_oid({nobody}, ''idp-byoid-n'', ''idp_test_oid_1'')'
+    , '32001', 'a user without permission cannot find a user by OID');
+
+select pg_temp.expect_raises('select * from auth.get_user_by_provider_oid({admin_b}, ''idp-byoid-b'', ''idp_test_oid_1'')'
+    , '32001', 'tenant-B admin cannot find a user by OID');
 
 -- ============================================================================
--- get_user_last_selected_tenant: self is free, others need users.get_data in _tenant_id
+-- get_user_last_selected_tenant: self is free, others need users.get_data in tenant 1 (D-20)
 -- ============================================================================
 -- no setter is tested here: set the column directly
 update auth.user_info set last_selected_tenant_id = pg_temp.ctx_int('a') where user_id = pg_temp.ctx_bigint('user');
@@ -65,12 +63,9 @@ select pg_temp.expect_eq(
 select pg_temp.expect_raises('select * from auth.get_user_last_selected_tenant({nobody}, ''idp-tenant-n'', {user})'
     , '32001', 'a user without permission cannot read another user''s last selected tenant');
 
--- backlog B-09: a tenant-B admin should not read the last selected tenant (tenant A's code/title) of a
--- user who is not a member of tenant B (expected: no row or 32001)
-select pg_temp.expect_eq(
-    (select r.__tenant_id from auth.get_user_last_selected_tenant(pg_temp.ctx_bigint('admin_b'), 'idp-tenant-b'
-                                                                , pg_temp.ctx_bigint('user'), pg_temp.ctx_int('b')) r)
-    , pg_temp.ctx_int('a'), 'tenant-B admin reads a tenant-A user''s last selected tenant (current behaviour)');
+-- the last selected tenant is global user data: users.get_data in tenant 1 (B-09, v2.27)
+select pg_temp.expect_raises('select * from auth.get_user_last_selected_tenant({admin_b}, ''idp-tenant-b'', {user}, {b})'
+    , '32001', 'tenant-B admin cannot read a user''s last selected tenant');
 
 update auth.user_info set last_selected_tenant_id = null where user_id = pg_temp.ctx_bigint('user');
 

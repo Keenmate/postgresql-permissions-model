@@ -762,12 +762,12 @@
     "schema": "auth",
     "object_name": "create_mfa_challenge_attempt",
     "object_type": "function",
-    "last_update_file": "053_update_permissions_v2-6.sql",
-    "last_update_line": 736,
-    "last_update_end_line": 902,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 242,
+    "last_update_end_line": 408,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "053_update_permissions_v2-6.sql",
@@ -777,6 +777,16 @@
         "source": "migration",
         "signature": "text, bigint, text, bigint, text, boolean, text, jsonb, integer",
         "version": "2.6",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 242,
+        "end_line": 408,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, bigint, text, boolean, text, jsonb, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -1316,12 +1326,12 @@
     "schema": "auth",
     "object_name": "create_user_event",
     "object_type": "function",
-    "last_update_file": "028_functions_auth_event.sql",
-    "last_update_line": 13,
-    "last_update_end_line": 25,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 666,
+    "last_update_end_line": 683,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "028_functions_auth_event.sql",
@@ -1331,6 +1341,16 @@
         "source": "migration",
         "signature": "text, bigint, text, text, bigint, jsonb, jsonb, text, text",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 666,
+        "end_line": 683,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, text, bigint, jsonb, jsonb, text, text",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -1564,12 +1584,12 @@
     "schema": "auth",
     "object_name": "create_user_login_attempt",
     "object_type": "function",
-    "last_update_file": "072_update_permissions_v2-25.sql",
-    "last_update_line": 1713,
-    "last_update_end_line": 1797,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 155,
+    "last_update_end_line": 239,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 2,
+    "total_updates": 3,
     "all_updates": [
       {
         "file": "053_update_permissions_v2-6.sql",
@@ -1589,6 +1609,16 @@
         "source": "migration",
         "signature": "text, bigint, text, text, text, bigint, boolean, jsonb, integer",
         "version": "2.25",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 155,
+        "end_line": 239,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, text, text, bigint, boolean, jsonb, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -3672,12 +3702,12 @@
     "schema": "auth",
     "object_name": "get_effective_group_permissions",
     "object_type": "function",
-    "last_update_file": "022_functions_auth_permission.sql",
-    "last_update_line": 154,
-    "last_update_end_line": 164,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 411,
+    "last_update_end_line": 423,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "022_functions_auth_permission.sql",
@@ -3687,6 +3717,16 @@
         "source": "migration",
         "signature": "text, bigint, text, integer, integer",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 411,
+        "end_line": 423,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, integer, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -3794,12 +3834,12 @@
     "schema": "auth",
     "object_name": "get_mfa_status",
     "object_type": "function",
-    "last_update_file": "038_functions_mfa.sql",
-    "last_update_line": 219,
-    "last_update_end_line": 251,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 608,
+    "last_update_end_line": 641,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "038_functions_mfa.sql",
@@ -3809,6 +3849,16 @@
         "source": "migration",
         "signature": "bigint, text, bigint, integer",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 608,
+        "end_line": 641,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, bigint, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -3863,12 +3913,12 @@
     "schema": "auth",
     "object_name": "get_outbound_api_key_secret",
     "object_type": "function",
-    "last_update_file": "026_functions_auth_apikey.sql",
-    "last_update_line": 638,
-    "last_update_end_line": 676,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 66,
+    "last_update_end_line": 109,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "026_functions_auth_apikey.sql",
@@ -3879,6 +3929,16 @@
         "signature": "text, bigint, text, text, integer, integer",
         "version": "2",
         "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 66,
+        "end_line": 109,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, text, integer, integer",
+        "version": "2.27",
+        "component": "postgresql_permissionmodel"
       }
     ]
   },
@@ -3886,12 +3946,12 @@
     "schema": "auth",
     "object_name": "get_outbound_api_key_secret_by_id",
     "object_type": "function",
-    "last_update_file": "026_functions_auth_apikey.sql",
-    "last_update_line": 678,
-    "last_update_end_line": 713,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 112,
+    "last_update_end_line": 152,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "026_functions_auth_apikey.sql",
@@ -3901,6 +3961,16 @@
         "source": "migration",
         "signature": "text, bigint, text, integer, integer, integer",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 112,
+        "end_line": 152,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, integer, integer, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -4574,12 +4644,12 @@
     "schema": "auth",
     "object_name": "get_user_available_tenants",
     "object_type": "function",
-    "last_update_file": "070_update_permissions_v2-23.sql",
-    "last_update_line": 406,
-    "last_update_end_line": 451,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 458,
+    "last_update_end_line": 503,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 4,
+    "total_updates": 5,
     "all_updates": [
       {
         "file": "023_functions_auth_tenant.sql",
@@ -4619,6 +4689,16 @@
         "source": "migration",
         "signature": "bigint, text, bigint, integer",
         "version": "2.23",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 458,
+        "end_line": 503,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, bigint, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -4693,12 +4773,12 @@
     "schema": "auth",
     "object_name": "get_user_by_provider_oid",
     "object_type": "function",
-    "last_update_file": "020_functions_auth_user.sql",
-    "last_update_line": 939,
-    "last_update_end_line": 957,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 644,
+    "last_update_end_line": 663,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "020_functions_auth_user.sql",
@@ -4708,6 +4788,16 @@
         "source": "migration",
         "signature": "bigint, text, text",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 644,
+        "end_line": 663,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, text",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -4911,12 +5001,12 @@
     "schema": "auth",
     "object_name": "get_user_identity",
     "object_type": "function",
-    "last_update_file": "020_functions_auth_user.sql",
-    "last_update_line": 409,
-    "last_update_end_line": 432,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 554,
+    "last_update_end_line": 578,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "020_functions_auth_user.sql",
@@ -4927,6 +5017,16 @@
         "signature": "bigint, text, bigint, text, integer",
         "version": "2",
         "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 554,
+        "end_line": 578,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, bigint, text, integer",
+        "version": "2.27",
+        "component": "postgresql_permissionmodel"
       }
     ]
   },
@@ -4934,12 +5034,12 @@
     "schema": "auth",
     "object_name": "get_user_identity_by_email",
     "object_type": "function",
-    "last_update_file": "020_functions_auth_user.sql",
-    "last_update_line": 434,
-    "last_update_end_line": 458,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 581,
+    "last_update_end_line": 605,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "020_functions_auth_user.sql",
@@ -4950,6 +5050,16 @@
         "signature": "bigint, text, text, text, integer",
         "version": "2",
         "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 581,
+        "end_line": 605,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, text, text, integer",
+        "version": "2.27",
+        "component": "postgresql_permissionmodel"
       }
     ]
   },
@@ -4957,12 +5067,12 @@
     "schema": "auth",
     "object_name": "get_user_last_selected_tenant",
     "object_type": "function",
-    "last_update_file": "023_functions_auth_tenant.sql",
-    "last_update_line": 348,
-    "last_update_end_line": 371,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 506,
+    "last_update_end_line": 529,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "023_functions_auth_tenant.sql",
@@ -4972,6 +5082,16 @@
         "source": "migration",
         "signature": "bigint, text, bigint, integer",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 506,
+        "end_line": 529,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, bigint, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -5003,12 +5123,12 @@
     "schema": "auth",
     "object_name": "get_user_preferences",
     "object_type": "function",
-    "last_update_file": "020_functions_auth_user.sql",
-    "last_update_line": 918,
-    "last_update_end_line": 937,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 532,
+    "last_update_end_line": 551,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "020_functions_auth_user.sql",
@@ -5018,6 +5138,16 @@
         "source": "migration",
         "signature": "bigint, text, bigint, integer",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 532,
+        "end_line": 551,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, bigint, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -5049,12 +5179,12 @@
     "schema": "auth",
     "object_name": "get_users_groups_and_permissions",
     "object_type": "function",
-    "last_update_file": "022_functions_auth_permission.sql",
-    "last_update_line": 790,
-    "last_update_end_line": 809,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 426,
+    "last_update_end_line": 455,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "022_functions_auth_permission.sql",
@@ -5064,6 +5194,16 @@
         "source": "migration",
         "signature": "text, bigint, text, bigint, integer",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 426,
+        "end_line": 455,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, bigint, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -16144,12 +16284,12 @@
     "schema": "internal",
     "object_name": "resolve_cross_tenant_access",
     "object_type": "function",
-    "last_update_file": "019_functions_unsecure.sql",
-    "last_update_line": 48,
-    "last_update_end_line": 77,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 34,
+    "last_update_end_line": 63,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "019_functions_unsecure.sql",
@@ -16159,6 +16299,16 @@
         "source": "migration",
         "signature": "bigint, text, text, text, integer, integer",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 34,
+        "end_line": 63,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "bigint, text, text, text, integer, integer",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]
@@ -21880,12 +22030,12 @@
     "schema": "unsecure",
     "object_name": "update_user_info_basic_data",
     "object_type": "function",
-    "last_update_file": "019_functions_unsecure.sql",
-    "last_update_line": 1708,
-    "last_update_end_line": 1732,
+    "last_update_file": "074_update_permissions_v2-27.sql",
+    "last_update_line": 686,
+    "last_update_end_line": 710,
     "last_update_operation": "CREATE_OR_REPLACE",
     "last_update_source": "migration",
-    "total_updates": 1,
+    "total_updates": 2,
     "all_updates": [
       {
         "file": "019_functions_unsecure.sql",
@@ -21895,6 +22045,16 @@
         "source": "migration",
         "signature": "text, bigint, text, bigint, text, text, text",
         "version": "2",
+        "component": "postgresql_permissionmodel"
+      },
+      {
+        "file": "074_update_permissions_v2-27.sql",
+        "line": 686,
+        "end_line": 710,
+        "operation": "CREATE_OR_REPLACE",
+        "source": "migration",
+        "signature": "text, bigint, text, bigint, text, text, text",
+        "version": "2.27",
         "component": "postgresql_permissionmodel"
       }
     ]

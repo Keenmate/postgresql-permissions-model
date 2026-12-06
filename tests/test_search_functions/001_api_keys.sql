@@ -17,11 +17,13 @@ select pg_temp.expect_eq(
     , 'fxsrch_a_in,fxsrch_a_out'
     , 'tenant-1 reader with target tenant a sees only a''s keys');
 
--- backlog B-15: a targeted read checks
--- api_keys.search_all in the target tenant, so a reader who sees every tenant from tenant 1 is refused
--- when narrowing to one tenant; it should pass with the permission in tenant 1
-select pg_temp.expect_raises('select * from auth.search_api_keys({t1_reader}, _target_tenant_id := {a})'
-    , '32001', 'tenant-1 reader with search_all in tenant 1 only is refused for target tenant a (Q1)');
+-- a targeted read checks api_keys.search_all in tenant 1, where the caller is (B-15, v2.27)
+select pg_temp.expect_eq(
+    (select string_agg(s.__api_key, ',' order by s.__api_key)
+     from auth.search_api_keys(pg_temp.ctx_bigint('t1_reader'), _search_criteria := '{"search_text": "fxsrch"}'::jsonb
+         , _target_tenant_id := pg_temp.ctx_int('a')) s)
+    , 'fxsrch_a_in,fxsrch_a_out'
+    , 'tenant-1 reader with search_all in tenant 1 only narrows to tenant a');
 
 -- backlog B-22: search_api_keys should return inbound keys only;
 -- it returns the outbound ones too

@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Entries are date-tagged rather than semver-tagged: the project is pre-release and tracks DB-component versions (e.g. `postgresql_permissionmodel` v2) in `public.__version` instead of bumping a semver tag per change. See the **Component Versions** section at the bottom.
 
+## 2026-12-06 — v2.27: what a tenant admin may read about a user
+
+**`074_update_permissions_v2-27.sql`** (`postgresql_permissionmodel` **2.27**).
+
+Audit decision D-20 ("follow what SharePoint does"): a tenant admin controls only what happens in their
+tenant; global user data belongs to tenant 1. Plus permission fixes found by the user-1 test pass
+(`audit/backlog.md` B-09, B-10, B-12, B-14, B-15, B-17).
+
+### Changed
+
+- **Tenant-local user data:** `auth.get_users_groups_and_permissions` outside tenant 1 answers only for a
+  member of `_tenant_id` (otherwise 33001) and returns only that tenant's row; tenant 1 still gets every
+  tenant (the login path).
+- **Global user data needs the permission in tenant 1** (reading your own stays free where marked):
+  `auth.get_user_identity` (self free), `get_user_identity_by_email`, `get_mfa_status` (self free),
+  `get_user_available_tenants` (self free), `get_user_last_selected_tenant` (self free),
+  `get_user_preferences` (self free), `get_user_by_provider_oid` (`users.get_user_identity`, was unchecked).
+- **Login and MFA attempts** (`auth.create_user_login_attempt`, `auth.create_mfa_challenge_attempt`) check
+  their permission in tenant 1: lockout is global user state.
+- **`auth.create_user_event`** about another user needs `authentication.create_auth_event` in tenant 1
+  (events about yourself stay free).
+- **Targeted reads** (`_tenant_id = 1`, `_target_tenant_id = N`) check the read-all permission in tenant 1,
+  not in N (`internal.resolve_cross_tenant_access`); tenant 1 now finds soft-deleted tenants by id.
+
+### Fixed
+
+- `auth.get_effective_group_permissions` returned another tenant's group (now 33011).
+- Reading an outbound API key secret from tenant 1 needed only `api_keys.search_all`; it now needs
+  `api_keys.read_outbound_secret` in tenant 1 as well.
+
+### Tests
+
+- The cases that pinned these bugs now assert the fix (`test_auth_group_member_tenant`, `test_mfa`,
+  `test_audit_and_user_ops`, `test_group_crud`, `test_identity_and_providers`, `test_identity_user_data`,
+  `test_outbound_api_keys`, `test_permission_checks`, `test_search_functions`, `test_tenant_soft_delete`).
+
 ## 2026-11-17 — v2.26: tenant owners above tenant admins
 
 **`073_update_permissions_v2-26.sql`** (`postgresql_permissionmodel` **2.26**).
@@ -2872,6 +2908,7 @@ Rows marked 2.0.0 are work inside `postgresql_permissionmodel` **v2**, recorded 
 
 | Version | Date | Description |
 |---------|------|-------------|
+| 2.27 | 2026-12-06 | What a tenant admin may read about a user (D-20): tenant-local user data for members of the tenant, global user data and login/MFA attempts in tenant 1; group, user event, oid and outbound secret permission fixes; targeted reads check tenant 1 (`074_update_permissions_v2-27.sql`) |
 | 2.26 | 2026-11-17 | Tenant owners above tenant admins: owner-only perm sets (`tenant_admin`), `tenant_admin` gets `groups.*` and loses `tenants.assign_owner`; group deletion with mappings fixed (`073_update_permissions_v2-26.sql`) |
 | 2.25 | 2026-11-17 | Actions: tenant and platform actions on registration, entry and leave with a rule and steps from the invitation catalogue; database steps run at once, backend/external steps wait for the app; run log; D-19 on save (`072_update_permissions_v2-25.sql`) |
 | 2.24 | 2026-11-17 | Tenant templates: create_tenant seeds groups, tenant-1 perm sets and mappings (placeholders, global rules) from a named template or the default (`071_update_permissions_v2-24.sql`) |

@@ -29,8 +29,9 @@ select pg_temp.expect_true(pg_temp.ctx_jsonb('r') ->> '__enrolled_at' is not nul
 select pg_temp.expect_raises('select * from auth.get_mfa_status({mfa_nobody}, ''test-corr-mfa-04x'', {mfa_user})'
     , '32001', 'caller without mfa.get_mfa_status cannot read MFA status');
 
--- backlog B-09: get_mfa_status checks the permission in _tenant_id, so an admin of tenant B reads
--- the MFA status of a user who belongs to tenant A only; expected 32001 (tenant 1, like the writes)
--- or nothing for a user outside the caller's tenant
-select pg_temp.expect_count('select from auth.get_mfa_status({mfa_admin_b}, ''test-corr-mfa-04y'', {mfa_user}, {mfa_b})'
-    , 1, 'tenant-B admin reads the MFA status of a tenant-A user (current behaviour)');
+-- MFA status is global user data: mfa.get_mfa_status in tenant 1, or your own (B-09, v2.27)
+select pg_temp.expect_raises('select * from auth.get_mfa_status({mfa_admin_b}, ''test-corr-mfa-04y'', {mfa_user}, {mfa_b})'
+    , '32001', 'tenant-B admin cannot read the MFA status of a user');
+
+select pg_temp.expect_count('select from auth.get_mfa_status({mfa_user}, ''test-corr-mfa-04z'', {mfa_user})'
+    , 1, 'a user reads its own MFA status without the permission');

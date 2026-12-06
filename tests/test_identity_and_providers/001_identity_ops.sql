@@ -101,10 +101,10 @@ select pg_temp.expect_eq(
 select pg_temp.expect_raises('select * from auth.get_user_identity({nobody}, ''idp-get-n'', {user}, ''fx_idp'')'
     , '32001', 'a user without permission cannot read an identity');
 
--- backlog B-09: a tenant-B admin should not read the identity of a user who is not a member of tenant B
--- (expected: no row or 32001); the function checks the permission in _tenant_id and never scopes the target user
+-- identities are global user data: users.get_user_identity in tenant 1 (B-09, v2.27)
+select pg_temp.expect_raises('select * from auth.get_user_identity({admin_b}, ''idp-get-b'', {user}, ''fx_idp'', _tenant_id := {b})'
+    , '32001', 'tenant-B admin cannot read a user''s identity');
+
 select pg_temp.expect_eq(
-    (select r.__user_identity_id
-     from auth.get_user_identity(pg_temp.ctx_bigint('admin_b'), 'idp-get-b', pg_temp.ctx_bigint('user'), 'fx_idp'
-                               , _tenant_id := pg_temp.ctx_int('b')) r)
-    , pg_temp.ctx_bigint('identity'), 'tenant-B admin reads a tenant-A user''s identity (current behaviour)');
+    (select r.__user_identity_id from auth.get_user_identity(pg_temp.ctx_bigint('user'), 'idp-get-self', pg_temp.ctx_bigint('user'), 'fx_idp') r)
+    , pg_temp.ctx_bigint('identity'), 'a user reads its own identity without the permission');

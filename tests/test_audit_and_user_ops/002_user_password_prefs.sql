@@ -57,7 +57,7 @@ select pg_temp.expect_eq(
     , 'tenant-1 admin updates the preferences; the denied calls changed nothing');
 
 -- ============================================================================
--- auth.get_user_preferences: self is free, others need users.get_data in _tenant_id
+-- auth.get_user_preferences: self is free, others need users.get_data in tenant 1 (D-20)
 -- ============================================================================
 select pg_temp.expect_eq(
     (select p.__value::jsonb from auth.get_user_preferences(pg_temp.ctx_bigint('user'), 'aud-getprefs', pg_temp.ctx_bigint('user')) p)
@@ -70,12 +70,9 @@ select pg_temp.expect_eq(
 select pg_temp.expect_raises('select * from auth.get_user_preferences({nobody}, ''aud-getprefs-n'', {user})'
     , '32001', 'a user without permission cannot read another user''s preferences');
 
--- backlog B-09: get_user_preferences checks users.get_data in _tenant_id and never scopes the target
--- user, so a tenant-B admin reads a non-member's preferences; expected: no row or 32001
-select pg_temp.expect_eq(
-    (select p.__value::jsonb ->> 'theme' from auth.get_user_preferences(pg_temp.ctx_bigint('useradmin_b'), 'aud-getprefs-b'
-                                                                       , pg_temp.ctx_bigint('user'), pg_temp.ctx_int('b')) p)
-    , 'light', 'tenant-B admin reads a tenant-A user''s preferences (current behaviour)');
+-- preferences are global user data: users.get_data in tenant 1 (B-09, v2.27)
+select pg_temp.expect_raises('select * from auth.get_user_preferences({useradmin_b}, ''aud-getprefs-b'', {user}, {b})'
+    , '32001', 'tenant-B admin cannot read a user''s preferences');
 
 -- ============================================================================
 -- auth.update_user_last_selected_tenant: the target must be a member of the tenant

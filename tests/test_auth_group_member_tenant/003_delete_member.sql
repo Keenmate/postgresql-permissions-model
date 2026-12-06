@@ -25,5 +25,5 @@ select pg_temp.expect_eq(
 -- ============================================================================
 -- auth.get_user_available_tenants returns empty after removal
 -- ============================================================================
-select pg_temp.expect_count('select from auth.get_user_available_tenants({admin}, ''agmt-5t'', {target}, {a})'
+select pg_temp.expect_count('select from auth.get_user_available_tenants({sys}, ''agmt-5t'', {target}, {a})'
     , 0, 'No available tenants after group removal');
